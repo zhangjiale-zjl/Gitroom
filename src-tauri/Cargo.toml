@@ -12,6 +12,8 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:notif
 custom-protocol = ["desktop", "tauri/custom-protocol"]
 
 [dependencies]
+portable-pty = "0.9"
+tempfile = "3"
 git2 = { version = "0.20", default-features = false }
 gix = { version = "0.85", default-features = false, features = ["max-performance-safe", "revision", "sha1"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,8 +23,6 @@ notify = { version = "8", optional = true }
 tauri = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 strip = true

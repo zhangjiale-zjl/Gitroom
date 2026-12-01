@@ -89,6 +89,25 @@ impl Workspace {
         f(&reader)
     }
 
+    pub fn tool(&self, request: crate::tools::Tool) -> Result<serde_json::Value> {
+        let _gate = self.shared.lock().map_err(|e| e.to_string())?;
+        let reading = matches!(
+            request,
+            crate::tools::Tool::Overview
+                | crate::tools::Tool::Conflict { .. }
+                | crate::tools::Tool::ShelfPreview { .. }
+                | crate::tools::Tool::HistoryPatch { name: None, .. }
+                | crate::tools::Tool::Modules
+                | crate::tools::Tool::Plan { .. }
+        );
+        let result = crate::tools::execute(self, request);
+        if !reading {
+            self.invalidate();
+            *self.reader.lock().map_err(|e| e.to_string())? = Reader::open(&self.workdir)?;
+        }
+        result
+    }
+
     pub fn execute(&self, action: Action, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
         let read_only = matches!(action, Action::Console { .. });
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;

@@ -8,6 +8,17 @@
 
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
+## 桌面版工作流
+
+| 入口 | 操作 |
+| --- | --- |
+| Changes → Changelists | 创建、重命名或删除分组，分配文件，按组提交工作区内容。其他文件的暂存状态保留。 |
+| Stashes → Shelf | 按文件搁置、预览、改名、恢复和删除补丁。Log 的 Create Patch 可保存提交或单文件补丁。Shelf 和 Changelists 按工作树持久化。 |
+| Worktrees | 为现有本地分支创建关联工作树，锁定、解锁、移除干净工作树和清理失效登记。Submodules 展示预期版本、检出版本和修改状态，支持初始化、递归更新和同步 URL。 |
+| Changes → Resolve | 查看文本冲突的 Base、Ours 和 Theirs，逐块选择或编辑结果。保存会更新索引，可继续或中止当前 Git 操作。 |
+| Log → Interactively Rebase from Here | 从选中提交到 HEAD 编辑线性历史。支持调整顺序、pick、reword、squash、fixup 和 drop。冲突时在 Changes 中处理。 |
+| Console → Terminal | 在当前工作树目录启动独立 PowerShell 会话，支持交互输入、窗口缩放、退出状态和关闭。 |
+
 ## 开发与构建
 
 需要 Node.js、Rust MSVC 工具链、Windows SDK、WebView2 和 Git for Windows。
@@ -22,5 +33,7 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 npm run tauri build -- --no-bundle
 ```
+
+Windows 发布程序的端到端验收使用真实 WebView2 窗口、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

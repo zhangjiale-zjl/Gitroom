@@ -9,9 +9,19 @@ mod desktop;
 #[cfg(test)]
 mod integration_tests;
 mod repository;
+#[cfg(feature = "desktop")]
+mod terminal;
+mod tools;
+#[cfg(test)]
+mod workflow_tests;
 mod workspaces;
 
 fn main() {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().as_deref() == Some(std::ffi::OsStr::new("--gitroom-sequence")) {
+        let result = tools::sequence_editor(arguments.collect());
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     #[cfg(feature = "desktop")]
     desktop::run();
 }

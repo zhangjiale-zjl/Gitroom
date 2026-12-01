@@ -1,4 +1,5 @@
 import { native } from './native';
+import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
 
 const iconPaths = {
@@ -1840,6 +1841,8 @@ function rememberLogScroll() {
   if(table&&!$('log').hidden) state.logScroll={top:table.scrollTop,left:table.scrollLeft};
 }
 
+const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,button:btn,field:(...args)=>textField(...args)});
+
 function renderChanges() {
   const entries=changeEntries(), selected=selectedEntry(entries), staged=stagedFiles().length;
   const group=(side,label,glyph,action,actionLabel)=>{
@@ -1851,7 +1854,7 @@ function renderChanges() {
   $('workspace').className='workspace resizable-workspace changes-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="Local changes" ${leftVisible()?'':'hidden'}>
     <div class="pane-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span></div>
-    <div class="side-body">${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
+    <div class="side-body">${p().native?advanced.changeTools():''}${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
     <section class="pane center" aria-label="Working tree"><div class="diff working-diff" id="diff-dock" aria-label="Working tree Diff"></div></section>
     <aside class="pane inspector" id="right-panel" aria-label="Commit editor" ${rightVisible()?'':'hidden'}>
       <div class="pane-title">${icon('commit','sm')}<strong>Commit</strong></div>
@@ -1891,19 +1894,20 @@ function storageActions() {
 }
 
 function worktreeActions(tree) {
-  if(p().native) return [['worktree-open','Open as project','folder']];
+
   return [['worktree-open','Open as project','folder'],...(!tree.current?[
     ['worktree-lock',tree.locked?'Unlock':'Lock','check'],['worktree-remove','Remove','close']
   ]:[])];
 }
 
 function renderStorage() {
+  if(p().native&&state.storage==='shelf') {advanced.shelfPanel(renderMaster,masterRow);return;}
   const stashes=state.storage==='stash', entry=storageEntry();
   if(p().native&&entry) ensureNativeFiles([entry.oid]);
   const title=stashes?'Stashes':'Shelf', glyph=stashes?'stash':'shelf';
   const switcher=`<div class="segment" role="group" aria-label="Saved changes type">
     <button type="button" data-action="storage:stash" aria-pressed="${stashes}">Stashes</button>
-    <button type="button" data-action="storage:shelf" aria-pressed="${!stashes}"${p().native?' disabled':''}>Shelf</button></div>`;
+    <button type="button" data-action="storage:shelf" aria-pressed="${!stashes}">Shelf</button></div>`;
   const list=switcher+storageItems().map((item,index)=>masterRow('entry:'+item.id,glyph,item.name,
     [stashes?'stash@{'+index+'}':item.date,item.files.length+' file'+(item.files.length===1?'':'s')].join(' · '),item===entry)).join('');
   const files=entry?diffEntries():[], selection=selectedEntry(files);
@@ -1919,8 +1923,8 @@ function renderWorktrees() {
   const tree=currentWorktree();
   const list=allWorktrees().map(item=>masterRow('worktree:'+item.path,'folder',pathName(item.path),
     item.branch+' · '+item.path,item.path===tree.path,item.current?'Current':'Linked')).join('');
-  const controls=p().native?'':iconBtn('worktree-add','plus','New worktree')+btn('worktree-prune','refresh','Prune');
-  const actions=worktreeActions(tree).map(([id,label,glyph])=>btn(id,glyph,label)).join('')+(p().native?'':btn('submodules','layers','Submodules'));
+  const controls=iconBtn('worktree-add','plus','New worktree')+btn('worktree-prune','refresh','Prune');
+  const actions=worktreeActions(tree).map(([id,label,glyph])=>btn(id,glyph,label)).join('')+btn('submodules','layers','Submodules');
   const status=tree.current?(repo().changes.length?repo().changes.length+' changed files':'Clean working tree'):tree.missing?'Directory missing':'Clean working tree';
   const detail=`<div class="detail-scroll"><header class="detail-heading"><h1>${esc(pathName(tree.path))}</h1><span class="badge">${tree.current?'Current':'Linked'}</span>
     <div class="button-group">${actions}</div></header>
@@ -2868,12 +2872,11 @@ function worktreeAction(action, values={}) {
 }
 
 const sampleActions=new Set([
-  'rebase-head','rebase-interactive','checkout-rebase','reset-revision','undo-commit','edit-commit-message',
+  'checkout-rebase','reset-revision','undo-commit','edit-commit-message',
   'fixup-commit','squash-commit','drop-commit','squash-selected','drop-selected','push-revision',
   'compare-file-local','compare-local-revision','compare-working','compare-selected','revert-file',
-  'create-file-patch','create-commit-patch','save-commit-patch','browse-revision',
-  'shelf-new','shelf-apply','shelf-rename','shelf-delete','submodules',
-  'worktree-add','worktree-lock','worktree-remove','worktree-prune'
+  'browse-revision',
+
 ]);
 function popItem(id,label,glyph,disabled=false,shortcut='') {
   disabled||=Boolean(p()?.native&&sampleActions.has(id.split(':')[0]));
@@ -3322,13 +3325,13 @@ function getConsoles() {
   return state.consoles;
 }
 
-function createConsole() {
+function createConsole(activate=true) {
   const consoles=getConsoles();
   let id=1;
   while(consoles.sessions.some(session=>session.id===id)) id++;
   const session={id,output:[],history:[],cursor:0,draft:'',scrollTop:0};
   consoles.sessions.push(session);
-  consoles.active=session.id;
+  if(activate) consoles.active=session.id;
   if(state.consoleOpen) renderConsole();
   return session;
 }
@@ -3363,22 +3366,23 @@ function renderConsole(focus='') {
   drawer.hidden=!state.consoleOpen;
   if(drawer.hidden) return;
   const {active,sessions}=getConsoles(), session=activeSession();
-  const sessionTabs=sessions.map(({id})=>`<div class="console-tab ${id===active?'current':''}" data-tab-id="${id}">
+  const sessionTabs=sessions.map(({id,terminal})=>`<div class="console-tab ${id===active?'current':''}" data-tab-id="${id}">
     <button type="button" class="console-tab-select" id="console-tab-${id}" role="tab" aria-controls="console-panel"
       aria-selected="${id===active}" tabindex="${id===active?0:-1}" data-action="console-session:${id}">
-      ${icon('console','sm')}Console ${id}</button>${iconBtn('console-close:'+id,'close','Close Console '+id)}</div>`).join('');
+      ${icon('console','sm')}${terminal?'Terminal':'Console'} ${id}</button>${iconBtn('console-close:'+id,'close','Close Console '+id)}</div>`).join('');
   drawer.innerHTML=`${paneSplitter('console')}<div class="console-bar"><div class="console-tabs" id="console-tabs" role="tablist"
-    aria-label="Console sessions">${sessionTabs}</div>${iconBtn('console-new','plus','New console')}<span class="spacer"></span>
+    aria-label="Console sessions">${sessionTabs}</div>${iconBtn('console-new','plus','New console')}${p().native?btn('terminal-new','console','Terminal'):''}<span class="spacer"></span>
     ${iconBtn('console-toggle','close','Close Console drawer')}</div>
     <div id="console-panel" class="console-panel" ${session?`role="tabpanel" aria-labelledby="console-tab-${active}"`:'aria-label="Console output"'} tabindex="0">
       ${session?'<pre class="console-output" id="console-output" role="log" aria-live="polite"></pre>':empty('console','Open a Console session')}</div>
-    ${session?`<form id="console-form" class="console-form"><span aria-hidden="true">$</span><input id="console-input" aria-label="Git command"
+    ${session&&!session.terminal?`<form id="console-form" class="console-form"><span aria-hidden="true">$</span><input id="console-input" aria-label="Git command"
       placeholder="git status" autocomplete="off" spellcheck="false" value="${esc(session.draft)}">
       <button type="submit" class="btn">Run</button></form>`:''}`;
-  updateConsoleOutput();
+  if(session?.terminal) session.terminal.mount($('console-panel'));
+  else updateConsoleOutput();
   revealSelectedTab($('console-tabs'));
   applyPaneLayout();updatePaneDividers();
-  if(focus) (focus==='input'&&session?$('console-input'):session?$('console-tab-'+active):
+  if(focus&&!session?.terminal) (focus==='input'&&session?$('console-input'):session?$('console-tab-'+active):
     drawer.querySelector('[data-action="console-new"]'))?.focus({preventScroll:true});
 }
 
@@ -3395,6 +3399,7 @@ function closeConsoleSession(id) {
   rememberConsoleScroll();
   const consoles=getConsoles(), index=consoles.sessions.findIndex(session=>session.id===id);
   if(index===-1) return;
+  consoles.sessions[index].terminal?.close();
   consoles.sessions.splice(index,1);
   if(consoles.active===id) consoles.active=(consoles.sessions[index]||consoles.sessions.at(-1))?.id;
   renderConsole('tab');
@@ -3517,6 +3522,8 @@ function addProject(name,path,branch='main') {
 function closeProject(id) {
   const index=state.openProjects.indexOf(id);
   if(index<0||state.openProjects.length===1) return;
+  const previous=id===state.project?state:projectViews.get(id);
+  if(previous?.consoles) {for(const session of previous.consoles.sessions)session.terminal?.close();previous.consoles.sessions=previous.consoles.sessions.filter(s=>!s.terminal);if(!previous.consoles.sessions.some(s=>s.id===previous.consoles.active))previous.consoles.active=previous.consoles.sessions[0]?.id;}
   state.openProjects.splice(index,1);
   if(id===state.project) switchProject(state.openProjects[Math.min(index,state.openProjects.length-1)]);
   else {saveProjects();renderChrome();}
@@ -3754,7 +3761,8 @@ function runAction(action,source,clickCount=0,modifiers) {
   }
   if(['graph','column','show','highlight'].includes(key)) {applyLogOption(key,value);return;}
   if(key!=='palette') closeMenu(inMenu);
-  if(p().native&&(sampleActions.has(key)||action==='storage:shelf')) {toast('Available in Sample mode');return;}
+  if(p().native&&advanced.handle(key,value)) return;
+  if(p().native&&sampleActions.has(key)) {toast('Available in Sample mode');return;}
   switch(key) {
     case 'palette':openPalette();return;
     case 'load-log-page':void loadNativePage();return;
@@ -4018,6 +4026,11 @@ function runAction(action,source,clickCount=0,modifiers) {
       modal('Submodules','layers',p().id==='relay'?facts([['Path','deps/test-fixtures'],['Revision','45a2d337'],['Status','Initialized']]):
         empty('layers','No submodules in this worktree'));return;
     case 'console-toggle':toggleConsole();return;
+    case 'terminal-new': {
+      const origin=p();if(!origin.native)return;
+      void import('./interactive-terminal').then(({InteractiveTerminal})=>{if(p()!==origin)return;const session=createConsole();session.terminal=new InteractiveTerminal(origin.id);renderConsole();}).catch(error=>toast(String(error)));
+      return;
+    }
     case 'console-new':rememberConsoleScroll();createConsole();$('console-input')?.focus();return;
     case 'console-session':switchConsoleSession(Number(value));return;
     case 'console-close':closeConsoleSession(Number(value));return;
@@ -4095,6 +4108,7 @@ function validRemoteUrl(value) {
 }
 
 function submitOperation(form) {
+  if(p().native&&advanced.submit(form)) return;
   const values=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,value.trim()]));
   const id=form.dataset.operation, error=$('operation-error');
   if(id==='squash-selected'||id==='drop-selected') {rewriteSelectedCommits(id,values,error);return;}
@@ -4449,6 +4463,7 @@ function nativeProject(descriptor) {
 function rebuildNative(project) {
   const model=project.native;
   project.repo=buildRepository(model.snapshot,model.rows,model.files,model.diffs);
+  project.repo.shelf=(model.advanced?.shelves||[]).map(item=>({...item,files:[]}));
 }
 
 async function openNative(path) {
@@ -4472,7 +4487,7 @@ async function refreshNative(project) {
   const model=project.native;
   const request=++model.sequence;
   try {
-    const snapshot=await native.status(project.id);
+    const [snapshot,extra]=await Promise.all([native.status(project.id),workspaceTool(project.id,{op:'overview'})]);
     if(request!==model.sequence) return;
     if(snapshot.version!==model.snapshot.version) {
       for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')) model.diffs.delete(key);
@@ -4488,6 +4503,7 @@ async function refreshNative(project) {
       model.more=page.more;
     }
     model.snapshot=snapshot;
+    model.advanced=extra;
     rebuildNative(project);
     if(state.project===project.id) {
       rememberLogScroll();
@@ -4604,7 +4620,11 @@ function prepareNativeDiff(entry) {
 }
 
 function nativeSessionFor(project) {
-  if(p()===project) return activeSession()||createConsole();
+  if(p()===project) {
+    const active=activeSession();
+    if(active&&!active.terminal)return active;
+    return getConsoles().sessions.find(session=>!session.terminal)||createConsole(!active);
+  }
   const consoles=projectViews.get(project.id)?.consoles;
   return consoles?.sessions.find(session=>session.id===consoles.active);
 }

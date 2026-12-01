@@ -1,0 +1,571 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+const net = require('node:net');
+
+const exe = path.resolve(process.argv[2] || 'Gitroom.exe');
+const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gitroom-acceptance-'));
+const repo = path.join(base, 'local repository');
+const remote = path.join(base, 'local remote.git');
+const appData = path.join(base, 'appdata');
+fs.mkdirSync(repo, { recursive: true });
+fs.mkdirSync(remote);
+fs.mkdirSync(appData);
+function git(folder, ...args) {
+  return execFileSync('git', args, {
+    cwd: folder,
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+git(repo, 'init', '-b', 'main');
+git(repo, 'config', 'user.name', 'Gitroom QA');
+git(repo, 'config', 'user.email', 'gitroom-qa@example.invalid');
+git(repo, 'config', 'core.autocrlf', 'false');
+git(repo, 'config', 'commit.gpgsign', 'false');
+git(remote, 'init', '--bare', '-b', 'main');
+const original = Array.from({ length: 44 }, (_, i) => 'line ' + (i + 1)).join('\n') + '\n';
+const changed = original
+  .replace('line 4\n', 'updated first hunk\n')
+  .replace('line 35\n', 'updated second hunk\n');
+fs.writeFileSync(path.join(repo, 'engine file.txt'), original);
+git(repo, 'add', '.');
+git(repo, 'commit', '-m', 'Desktop fixture');
+git(repo, 'remote', 'add', 'origin', pathToFileURL(remote).href);
+git(repo, 'push', '-u', 'origin', 'main');
+fs.writeFileSync(path.join(repo, 'engine file.txt'), changed);
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(fn, label) {
+  for (let count = 0; count < 130; count++) {
+    const result = await fn();
+    if (result) return result;
+    await wait(95);
+  }
+  throw new Error('Timed out: ' + label);
+}
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+async function run() {
+  const port = await freePort();
+  const child = spawn(exe, [], {
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: path.join(base, 'webview'),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
+      GITROOM_DATA_DIR: appData,
+      RUST_BACKTRACE: '1',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'protocol.file.allow',
+      GIT_CONFIG_VALUE_0: 'always',
+    },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  child.on('error', (error) => {
+    stderr += error.message;
+  });
+  let socket, diagnostics, passed = false;
+  try {
+    const target = await until(async () => {
+      if (child.exitCode !== null) throw new Error('App exited ' + child.exitCode + '\n' + stderr);
+      try {
+        const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+        return targets.find((tab) => tab.type === 'page' && tab.url.includes('tauri.localhost'));
+      } catch {
+        return null;
+      }
+    }, 'WebView2 target');
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    let id = 0;
+    const requests = new Map();
+    const exceptions = [];
+    socket.addEventListener('message', (message) => {
+      const data = JSON.parse(message.data);
+      if (data.method === 'Runtime.exceptionThrown')
+        exceptions.push(
+          data.params.exceptionDetails.exception?.description || data.params.exceptionDetails.text,
+        );
+      if (data.id) {
+        const entry = requests.get(data.id);
+        requests.delete(data.id);
+        entry && (data.error ? entry.reject(Error(data.error.message)) : entry.resolve(data.result));
+      }
+    });
+    function call(method, params = {}) {
+      const request = ++id;
+      return new Promise((resolve, reject) => {
+        requests.set(request, { resolve, reject });
+        socket.send(JSON.stringify({ id: request, method, params }));
+      });
+    }
+    await call('Runtime.enable');
+    async function evaluate(expression) {
+      const response = await call('Runtime.evaluate', {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (response.exceptionDetails)
+        throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
+      return response.result.value;
+    }
+    async function click(selector, count = 1) {
+      const point = await until(() => evaluate(
+        '(()=>{const node=document.querySelector(' +
+          JSON.stringify(selector) +
+          ');if(!node||node.disabled||!node.getClientRects().length)return null;node.scrollIntoView({block:"nearest"});const r=node.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()',
+      ),selector);
+      assert.ok(point, selector);
+      const [x, y] = point;
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+      for (let clickCount = 1; clickCount <= count; clickCount++) {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await call('Input.dispatchMouseEvent', {
+            type,
+            x,
+            y,
+            button: 'left',
+            buttons: type === 'mousePressed' ? 1 : 0,
+            clickCount,
+          });
+        }
+      }
+    }
+    const waitText = (selector, text) =>
+      until(
+        () =>
+          evaluate(
+            'document.querySelector(' +
+              JSON.stringify(selector) +
+              ')?.textContent.includes(' +
+              JSON.stringify(text) +
+              ')',
+          ),
+        text,
+      );
+    await waitText('#status', 'Sample mode');
+    await click('.brand');
+    await click('[data-action="path"]');
+    await evaluate('document.querySelector("#dialog [name=path]").value=' + JSON.stringify(repo));
+    await click('#dialog button[type=submit]');
+    await waitText('#status', 'Local repository');
+    await waitText('#log-rows', 'Desktop fixture');
+    await click('[data-action="tab:changes"]');
+    await waitText('#workspace', '.txt');
+    await until(
+      () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===2'),
+      'two worktree hunks',
+    );
+    await click('[data-action="stage-hunk:0"]');
+    await until(
+      () =>
+        evaluate('document.querySelector(".commit-target .badge")?.textContent.includes("1 staged")'),
+      'one staged file',
+    );
+    assert.match(git(repo, 'diff', '--cached'), /updated first hunk/);
+    assert.doesNotMatch(git(repo, 'diff', '--cached'), /updated second hunk/);
+    await evaluate(
+      '(()=>{const field=document.querySelector("#commit-message");field.value="Desktop verified commit";field.dispatchEvent(new Event("input",{bubbles:true}));})()',
+    );
+    await click('#commit-form button[type=submit]');
+    await until(
+      () => git(repo, 'log', '-1', '--format=%s').trim() === 'Desktop verified commit',
+      'real commit',
+    );
+    assert.match(git(repo, 'diff'), /updated second hunk/);
+    await click('[data-action="push"]');
+    await until(
+      () => git(remote, 'log', '-1', '--format=%s').trim() === 'Desktop verified commit',
+      'remote push',
+    );
+    await click('[data-action="tab:log"]');
+    await waitText('#log-rows', 'Desktop verified commit');
+    await click('#view-tools [data-action="console-toggle"]');
+    await waitText('#console-output', 'git push');
+    await click('[data-action="tab:changes"]');
+    fs.writeFileSync(path.join(repo, 'watched.txt'), 'watcher\n');
+    await waitText('#workspace', 'watched.txt');
+    await waitText('.diff-file-button', 'engine file.txt');
+    await until(
+      () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===1'),
+      'remaining hunk',
+    );
+    await click('[data-action="hunk-next"]', 2);
+    await waitText('.diff-file-button', 'watched.txt');
+    await until(
+      () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===1'),
+      'untracked hunk',
+    );
+    await click('[data-action="hunk-prev"]', 2);
+    await waitText('.diff-file-button', 'engine file.txt');
+
+    const peer = path.join(base, 'peer');
+    git(base, 'clone', pathToFileURL(remote).href, peer);
+    git(peer, 'config', 'user.name', 'Gitroom Peer');
+    git(peer, 'config', 'user.email', 'gitroom-peer@example.invalid');
+    git(peer, 'config', 'commit.gpgsign', 'false');
+    fs.writeFileSync(path.join(peer, 'incoming.txt'), 'remote update\n');
+    git(peer, 'add', '.');
+    git(peer, 'commit', '-m', 'Incoming fixture');
+    git(peer, 'push', 'origin', 'main');
+    await click('[data-action="fetch"]');
+    await waitText('.branch-quick .behind', '1');
+    await click('[data-action="pull"]');
+    await until(
+      () => git(repo, 'log', '-1', '--format=%s').trim() === 'Incoming fixture',
+      'local remote pull',
+    );
+    assert.equal(fs.readFileSync(path.join(repo, 'incoming.txt'), 'utf8').trim(), 'remote update');
+    assert.match(git(repo, 'diff'), /updated second hunk/);
+    const prefs = path.join(appData, 'workspaces.json');
+    await until(() => fs.existsSync(prefs), 'native preferences');
+    assert.equal(
+      JSON.parse(fs.readFileSync(prefs, 'utf8')).state.nativeProjects[0].name,
+      'local repository',
+    );
+    diagnostics = () =>
+      evaluate(
+        'JSON.stringify({toast:document.querySelector("#toast")?.textContent,dialog:document.querySelector("#dialog")?.innerText,console:document.querySelector("#console-output")?.innerText?.slice(-700)})',
+      );
+    await phaseTwo();
+    async function phaseTwo() {
+      const byAction = (key) => '[data-action=' + JSON.stringify(key) + ']';
+      const act = (key) => click(byAction(key));
+      const exists = (sel) =>
+        until(() => evaluate('!!document.querySelector(' + JSON.stringify(sel) + ')?.getClientRects().length'), sel);
+      const field = (name, value) =>
+        evaluate(
+          'document.querySelector(' +
+            JSON.stringify('#dialog [name=' + JSON.stringify(name) + ']') +
+            ').value=' +
+            JSON.stringify(value),
+        );
+      const submit = async () => {
+        await click('#dialog [form="operation-form"]');
+        await until(async () => {
+          const error = await evaluate('document.querySelector("#operation-error")?.textContent');
+          if (error) throw Error(error);
+          return evaluate('!document.querySelector("#dialog").open');
+        }, 'operation completed');
+      };
+      const repoHead = () => git(repo, 'rev-parse', 'HEAD').trim();
+      const close = () => act('close-dialog');
+      const write = (file, value) => fs.writeFileSync(path.join(repo, file), value);
+
+      await act('tab:stash');
+      await act('storage:shelf');
+      await act('shelf-new');
+      await exists('#dialog [name=name]');
+      await field('name', 'Shelved engine');
+      await evaluate(
+        'document.querySelectorAll("#dialog [name=paths]").forEach(el=>el.checked=el.value==="engine file.txt")',
+      );
+      await submit();
+      await waitText('#workspace', 'Shelved engine');
+      assert.doesNotMatch(git(repo, 'diff'), /updated second hunk/);
+      assert.ok(fs.existsSync(path.join(repo, 'watched.txt')));
+      await click('[data-action^="shelf-review:"]');
+      await waitText('#dialog', 'updated second hunk');
+      await close();
+      await click('[data-action^="shelf-rename:"]');
+      await field('name', 'Restored shelf');
+      await submit();
+      await call('Page.reload');
+      await waitText('#status', 'Local repository');
+      await act('tab:stash');
+      await act('storage:shelf');
+      await waitText('#workspace', 'Restored shelf');
+      await click('[data-action^="shelf-apply:"]');
+      await submit();
+      assert.match(git(repo, 'diff'), /updated second hunk/);
+      console.log('PASS persistent selected-file Shelf, preview, rename and unshelve');
+
+      await act('tab:changes');
+      await act('changelists');
+      await act('list-create');
+      await field('name', 'Engine');
+      await submit();
+      await act('changelists');
+      await act('list-move:Engine');
+      await evaluate(
+        'document.querySelectorAll("#dialog [name=paths]").forEach(el=>el.checked=el.value==="engine file.txt")',
+      );
+      await submit();
+      git(repo, 'add', 'watched.txt');
+      await act('changelists');
+      await act('list-commit:Engine');
+      await field('message', 'Changelist commit');
+      await submit();
+      assert.equal(git(repo, 'log', '-1', '--format=%s').trim(), 'Changelist commit');
+      assert.equal(git(repo, 'diff', '--cached', '--name-only').trim(), 'watched.txt');
+      git(repo, 'commit', '-m', 'Other staged work');
+      console.log('PASS changelist commit isolates unrelated staged changes');
+
+      git(repo, 'branch', 'linked');
+      await act('tab:worktrees');
+      await until(async () => {
+        await act('worktree-add');
+        if (
+          await evaluate(
+            '!!document.querySelector("#dialog [name=branch] option[value=linked]")||Array.from(document.querySelectorAll("#dialog [name=branch] option")).some(o=>o.value==="linked")',
+          )
+        )
+          return true;
+        if (await evaluate('document.querySelector("#dialog").open')) await close();
+        return false;
+      }, 'linked branch available');
+      const linked = path.join(base, 'linked worktree');
+      await field('path', linked);
+      await field('branch', 'linked');
+      await submit();
+      await waitText('#workspace', 'linked worktree');
+      await click('.master-row[data-action^="worktree:"]:last-child');
+      await act('worktree-lock');
+      await until(
+        () => git(repo, 'worktree', 'list', '--porcelain').includes('locked'),
+        'worktree locked',
+      );
+      await waitText(byAction('worktree-lock'), 'Unlock');
+      await act('worktree-lock');
+      await until(
+        () => !git(repo, 'worktree', 'list', '--porcelain').includes('locked'),
+        'worktree unlocked',
+      );
+      await act('worktree-remove');
+      await submit();
+      assert.ok(!fs.existsSync(linked));
+      await act('worktree-prune');
+      await submit();
+      console.log('PASS create, lock, unlock, remove and prune linked worktrees');
+
+      const module = path.join(base, 'module source');
+      fs.mkdirSync(module);
+      git(module, 'init', '-b', 'main');
+      git(module, 'config', 'user.name', 'QA');
+      git(module, 'config', 'user.email', 'qa@example.invalid');
+      fs.writeFileSync(path.join(module, 'module.txt'), 'module\n');
+      git(module, 'add', '.');
+      git(module, 'commit', '-m', 'Module base');
+      git(
+        repo,
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        pathToFileURL(module).href,
+        'deps/mod',
+      );
+      git(repo, 'commit', '-m', 'Add module');
+      git(repo, 'submodule', 'deinit', '-f', '--', 'deps/mod');
+      await act('submodules');
+      await waitText('#dialog', 'Uninitialized');
+      await evaluate(
+        'window.previousModuleButton=document.querySelector(\'[data-action="module-sync:deps/mod"]\')',
+      );
+      await act('module-sync:deps/mod');
+      await until(
+        () => evaluate('!window.previousModuleButton.isConnected'),
+        'submodule URL synchronized',
+      );
+      await act('module-update:deps/mod');
+      await until(() => fs.existsSync(path.join(repo, 'deps/mod/module.txt')), 'submodule initialized');
+      await waitText('#dialog', git(module, 'rev-parse', 'HEAD').trim());
+      await close();
+      console.log('PASS submodule discovery, sync and initialization');
+
+      git(repo, 'switch', '-c', 'conflict-source');
+      write('conflict.txt', 'incoming text\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-m', 'Incoming side');
+      git(repo, 'switch', 'main');
+      write('conflict.txt', 'local text\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-m', 'Local side');
+      assert.throws(() => git(repo, 'merge', 'conflict-source'));
+      await act('tab:changes');
+      await exists(byAction('resolve-file:conflict.txt'));
+      await act('resolve-file:conflict.txt');
+      await waitText('#dialog', 'incoming text');
+      await exists(byAction('merge-choice:theirs:0'));
+      await act('merge-choice:theirs:0');
+      await submit();
+      assert.equal(git(repo, 'ls-files', '-u', '--', 'conflict.txt'), '');
+      await act('operation-continue');
+      await until(() => !fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), 'merge continued');
+      assert.match(git(repo, 'show', 'HEAD:conflict.txt'), /incoming text/);
+      console.log('PASS three-way merge, per-conflict selection, stage and continue');
+
+      for (const f of ['alpha', 'beta', 'gamma', 'delta']) {
+        write(f + '.txt', f + '\n');
+        git(repo, 'add', '--', f + '.txt');
+        git(repo, 'commit', '-m', f);
+      }
+      const first = git(repo, 'rev-parse', 'HEAD~3').trim();
+      await act('tab:log');
+      await waitText('#log-rows', 'delta');
+      await exists(byAction('commit:' + first));
+      const point = await evaluate(
+        '(()=>{const r=document.querySelector(' +
+          JSON.stringify(byAction('commit:' + first)) +
+          ').getBoundingClientRect();return [r.x+45,r.y+r.height/2]})()',
+      );
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await call('Input.dispatchMouseEvent', {
+          type,
+          x: point[0],
+          y: point[1],
+          button: 'right',
+          buttons: type === 'mousePressed' ? 2 : 0,
+          clickCount: 1,
+        });
+      await act('rebase-interactive');
+      await exists('#dialog .rebase-step');
+      await act('step-up:1');
+      await field('action-0', 'reword');
+      await field('message-0', 'Edited beta');
+      await field('action-1', 'squash');
+      await field('message-1', 'Combined alpha and beta');
+      await field('action-2', 'drop');
+      await submit();
+      assert.equal(git(repo, 'log', '-2', '--format=%s').trim(), 'delta\nCombined alpha and beta');
+      assert.ok(!fs.existsSync(path.join(repo, 'gamma.txt')));
+      assert.ok(fs.existsSync(path.join(repo, 'alpha.txt')));
+      console.log('PASS interactive rebase reorders, rewords, squashes and drops real commits');
+
+      // Reordering two edits to the same line makes Git pause in the sequencer.
+      write('conflict.txt', 'first edit\n');
+      git(repo, 'commit', '-am', 'edit one');
+      const conflictStart = repoHead();
+      write('conflict.txt', 'second edit\n');
+      git(repo, 'commit', '-am', 'edit two');
+      const preRebase = repoHead();
+      await waitText('#log-rows', 'edit two');
+      const showPlan = async () => {
+        const coords = await evaluate(
+          '(()=>{const n=document.querySelector(' +
+            JSON.stringify(byAction('commit:' + conflictStart)) +
+            ');n.scrollIntoView({block:"nearest"});const r=n.getBoundingClientRect();return [r.x+45,r.y+r.height/2]})()',
+        );
+        for (const type of ['mousePressed', 'mouseReleased'])
+          await call('Input.dispatchMouseEvent', {
+            type,
+            x: coords[0],
+            y: coords[1],
+            button: 'right',
+            buttons: type === 'mousePressed' ? 2 : 0,
+            clickCount: 1,
+          });
+        await act('rebase-interactive');
+        await exists('#dialog .rebase-step');
+        await act('step-up:1');
+        await until(()=>evaluate('document.querySelector("#dialog [name=message-0]")?.value==="edit two"'),'reordered conflict plan');
+        await click('#dialog [form="operation-form"]');
+        await until(() => git(repo, 'ls-files', '-u').includes('conflict.txt'), 'rebase conflict');
+        await until(
+          () => evaluate('!document.querySelector("#dialog").open'),
+          'rebase dialog dismissed',
+        );
+        await act('tab:changes');
+      };
+      await showPlan();
+      await exists(byAction('operation-abort'));
+      await act('operation-abort');
+      await submit();
+      assert.equal(repoHead(), preRebase);
+      await act('tab:log');
+      await waitText('#log-rows', 'edit two');
+      await showPlan();
+      for (let i = 0; i < 2 && fs.existsSync(path.join(repo, '.git', 'rebase-merge')); i++) {
+        await exists(byAction('resolve-file:conflict.txt'));
+        await act('resolve-file:conflict.txt');
+        await exists('#merge-result');
+        await field('result', 'accepted resolution ' + i + '\n');
+        await submit();
+        await act('operation-continue');
+        await until(
+          () =>
+            !fs.existsSync(path.join(repo, '.git', 'rebase-merge')) ||
+            git(repo, 'ls-files', '-u').includes('conflict.txt'),
+          'sequencer progress',
+        );
+      }
+      assert.ok(!fs.existsSync(path.join(repo, '.git', 'rebase-merge')));
+      assert.match(git(repo, 'log', '-2', '--format=%s'), /edit one\nedit two/);
+      console.log('PASS conflict recovery and abort during interactive rebase');
+
+      if (!(await evaluate('!!document.querySelector("[data-action=terminal-new]")')))
+        await click('#view-tools [data-action="console-toggle"]');
+      await act('terminal-new');
+      await exists('.xterm-helper-textarea');
+      await evaluate('document.querySelector(".xterm-helper-textarea").focus()');
+      await call('Input.insertText', {
+        text: "Set-Content -LiteralPath 'terminal-proof.txt' -Value 'ConPTY verified'",
+      });
+      for (const type of ['keyDown', 'keyUp'])
+        await call('Input.dispatchKeyEvent', {
+          type,
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          text: type === 'keyDown' ? '\r' : '',
+        });
+      await until(
+        () => fs.existsSync(path.join(repo, 'terminal-proof.txt')),
+        'real terminal wrote to repository cwd',
+      );
+      assert.match(fs.readFileSync(path.join(repo, 'terminal-proof.txt'), 'utf8'), /ConPTY verified/);
+      await call('Input.insertText', { text: 'exit 7' });
+      for (const type of ['keyDown', 'keyUp'])
+        await call('Input.dispatchKeyEvent', {
+          type,
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          text: type === 'keyDown' ? '\r' : '',
+        });
+      await exists('.interactive-terminal[data-exit-code="7"]');
+      await click('.console-tab.current [data-action^="console-close:"]');
+      console.log('PASS optional ConPTY terminal input, output and session close');
+    }
+
+    assert.deepEqual(exceptions, []);
+    passed = true;
+    console.log(
+      'PASS WebView2: open repository, Log, partial hunk staging and commit, local remote push/fetch/pull, Console output, filesystem refresh, bidirectional file boundary traversal, persisted registry.',
+    );
+  } catch (error) {
+    if (diagnostics) console.error(await diagnostics());
+    throw error;
+  } finally {
+    socket?.close();
+    const ended = child.exitCode === null && child.signalCode === null
+      ? new Promise(resolve => child.once('exit',resolve)) : Promise.resolve();
+    child.kill();
+    await ended;
+    const target = path.resolve(base);
+    if (passed && path.dirname(target) === path.resolve(require('node:os').tmpdir()) &&
+        path.basename(target).startsWith('gitroom-acceptance-')) {
+      await fs.promises.rm(target,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+    } else if (!passed) console.error('Test fixture:', target);
+  }
+}
+run().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

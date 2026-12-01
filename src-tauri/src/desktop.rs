@@ -17,8 +17,8 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
 #[derive(Default)]
-struct Desktop {
-    repos: Workspaces,
+pub(crate) struct Desktop {
+    pub(crate) repos: Workspaces,
     watch: Mutex<Option<RepoWatch>>,
     prefs: Mutex<()>,
 }
@@ -226,6 +226,11 @@ async fn repository_action(
     .await
 }
 
+#[tauri::command]
+async fn workspace_tool(app: AppHandle, id: String, request: crate::tools::Tool) -> Result<Value> {
+    blocking(move || app.state::<Desktop>().repos.get(&id)?.tool(request)).await
+}
+
 fn preference_path(app: &AppHandle) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("GITROOM_DATA_DIR") {
         let path = PathBuf::from(path);
@@ -287,6 +292,7 @@ async fn save_preferences(app: AppHandle, preferences: Value) -> Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Desktop::default())
+        .manage(crate::terminal::Sessions::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             open_repository,
@@ -296,6 +302,9 @@ pub fn run() {
             path_history,
             repository_diff,
             repository_action,
+            workspace_tool,
+            crate::terminal::terminal_open,
+            crate::terminal::terminal_control,
             load_preferences,
             save_preferences,
         ])

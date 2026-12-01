@@ -338,6 +338,14 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .console-tab.current {background: var(--selected); color: var(--active-text)}
 .console-tab-select {padding: 0 7px; height: 100%; gap: 5px}
 .console-panel {overflow: auto; min-height: 0; flex: 1}
+.advanced-tools,.change-group { padding:8px; border-bottom:1px solid var(--line); }
+.file-choice { display:flex; align-items:center; gap:8px; padding:3px; }
+.dialog:has(.merge-panes) { width:min(1050px,94vw); max-width:94vw; }
+.merge-panes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.merge-panes pre,.patch-preview { overflow:auto; max-height:45vh; background:var(--canvas); padding:8px; font:12px/1.5 var(--mono); }
+.rebase-step { display:grid; gap:5px; padding:6px 0; }
+.interactive-terminal { width:100%; height:100%; min-height:45px; background:#000; }
+.console-panel:has(.interactive-terminal) { padding:0; overflow:hidden; }
 .console-output {padding: 7px 11px; margin: 0; color: var(--muted); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere}
 .console-output b, .console-form > span {color: var(--mint)}
 .console-output .failed {color: var(--red)}
