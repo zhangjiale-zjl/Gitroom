@@ -1,0 +1,28 @@
+[package]
+name = "gitroom"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:notify"]
+custom-protocol = ["desktop", "tauri/custom-protocol"]
+
+[dependencies]
+git2 = { version = "0.20", default-features = false }
+gix = { version = "0.85", default-features = false, features = ["max-performance-safe", "revision", "sha1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dunce = "1"
+notify = { version = "8", optional = true }
+tauri = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

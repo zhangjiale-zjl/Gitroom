@@ -1,0 +1,176 @@
+use crate::{
+    commands::{self, Action, Event},
+    repository::{Entry, File, LogPage, Reader, Result, StatusSnapshot},
+};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+};
+
+#[derive(Clone, Serialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+pub struct Workspace {
+    pub project: Project,
+    pub workdir: PathBuf,
+    pub gitdir: PathBuf,
+    pub common: PathBuf,
+    reader: Mutex<Reader>,
+    shared: Arc<Mutex<()>>,
+    version: AtomicU64,
+}
+
+impl Workspace {
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub fn invalidate(&self) -> u64 {
+        self.version.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn status(&self) -> Result<StatusSnapshot> {
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        if self.gitdir.join("index.lock").exists() {
+            return Err("The Git index is busy.".into());
+        }
+        self.reader
+            .lock()
+            .map_err(|err| err.to_string())?
+            .status(self.version())
+    }
+
+    pub fn log(&self, version: u64, offset: usize, limit: usize) -> Result<LogPage> {
+        self.read(version, |reader| reader.log(offset, limit))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn path_history(
+        &self,
+        version: u64,
+        path: &str,
+        revisions: &[String],
+    ) -> Result<Vec<String>> {
+        commands::validate_path(path)?;
+        self.read(version, |reader| reader.path_history(path, revisions))
+    }
+
+    pub fn files(&self, version: u64, revision: &str) -> Result<Vec<File>> {
+        self.read(version, |reader| reader.revision_files(revision))
+    }
+
+    pub fn diff(
+        &self,
+        version: u64,
+        side: &str,
+        revision: Option<&str>,
+        path: &str,
+    ) -> Result<Option<Entry>> {
+        commands::validate_path(path)?;
+        self.read(version, |reader| reader.diff(side, revision, path))
+    }
+
+    fn read<R>(&self, version: u64, f: impl FnOnce(&Reader) -> Result<R>) -> Result<R> {
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        if version != self.version() {
+            return Err("The repository changed. Refresh and try again.".into());
+        }
+        let reader = self.reader.lock().map_err(|err| err.to_string())?;
+        f(&reader)
+    }
+
+    pub fn execute(&self, action: Action, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
+        let read_only = matches!(action, Action::Console { .. });
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
+        let result = commands::run(action, &reader, self.version(), &self.workdir, emit);
+        if !read_only {
+            self.invalidate();
+            // A command can replace the index and refs or change repository config.
+            *reader = Reader::open(&self.workdir)?;
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+pub struct Workspaces {
+    entries: Mutex<HashMap<String, Arc<Workspace>>>,
+    locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+}
+
+impl Workspaces {
+    pub fn open(&self, path: &str) -> Result<Arc<Workspace>> {
+        let path =
+            dunce::canonicalize(path).map_err(|err| format!("Cannot open directory: {err}"))?;
+        if !path.is_dir() {
+            return Err("Choose a directory.".into());
+        }
+        let reader = Reader::open(&path)?;
+        let workdir = reader.intent_path()?;
+        let normal = workdir.to_string_lossy().into_owned();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        #[cfg(windows)]
+        normal.to_lowercase().hash(&mut hash);
+        #[cfg(not(windows))]
+        normal.hash(&mut hash);
+        let id = format!("git-{:016x}", hash.finish());
+        let mut entries = self.entries.lock().map_err(|err| err.to_string())?;
+        if let Some(entry) = entries.get(&id) {
+            if entry.workdir != workdir {
+                return Err("Workspace identity collision.".into());
+            }
+            return Ok(Arc::clone(entry));
+        }
+        let gitdir = dunce::canonicalize(reader.git.path()).map_err(|err| err.to_string())?;
+        let common = dunce::canonicalize(reader.git.commondir()).map_err(|err| err.to_string())?;
+        let mut locks = self.locks.lock().map_err(|err| err.to_string())?;
+        let shared = Arc::clone(locks.entry(common.clone()).or_default());
+        let project = Project {
+            name: workdir
+                .file_name()
+                .map(|part| part.to_string_lossy().into_owned())
+                .unwrap_or_else(|| normal.clone()),
+            id: id.clone(),
+            path: normal,
+        };
+        let entry = Arc::new(Workspace {
+            project,
+            workdir,
+            gitdir,
+            common,
+            reader: Mutex::new(reader),
+            shared,
+            version: AtomicU64::new(1),
+        });
+        entries.insert(id, Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Arc<Workspace>> {
+        self.entries
+            .lock()
+            .map_err(|err| err.to_string())?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Open this repository first.".into())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn all(&self) -> Vec<Arc<Workspace>> {
+        self.entries
+            .lock()
+            .map(|entries| entries.values().cloned().collect())
+            .unwrap_or_default()
+    }
+}

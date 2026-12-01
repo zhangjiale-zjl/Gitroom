@@ -1,0 +1,70 @@
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+
+export type Project = { id: string; name: string; path: string };
+export type File = [kind: string, path: string, added: number, removed: number];
+type Line = [before: number, after: number, marker: string, text: string];
+export type Entry = { item: File; hunks: { lines: Line[]; token?: string }[] };
+export type Branch = { name: string; oid: string; remote: string | null; upstream: string | null; ahead: number; behind: number };
+type Remote = { name: string; url: string; branches: Record<string, string> };
+export type Stash = { id: string; name: string; oid: string };
+type Worktree = { path: string; branch: string; locked: boolean; missing: boolean };
+export type Snapshot = {
+  version: number; head: string | null; branch: string | null; unborn: boolean;
+  branches: Branch[]; remotes: Remote[]; tags: Record<string, string>;
+  changes: { path: string; index: string | null; working: string | null; unmerged: boolean }[];
+  stash: Stash[]; worktrees: Worktree[];
+};
+export type Commit = { oid: string; message: string; body: string; author: string; authored: number; committed: number; parents: string[] };
+type Page = { rows: Commit[]; more: boolean; nextOffset: number };
+export type Output = { stream: 'command' | 'stdout' | 'stderr' | 'exit'; text: string; exit: number | null };
+
+export type Action =
+  | { kind: 'stage' | 'unstage'; path?: string }
+  | { kind: 'hunk'; path: string; side: 'index' | 'working'; token: string; version: number }
+  | { kind: 'discard'; path: string; untracked: boolean }
+  | { kind: 'commit'; message: string }
+  | { kind: 'checkout'; branch: string }
+  | { kind: 'checkoutRevision' | 'revert' | 'merge' | 'rebase'; oid: string }
+  | { kind: 'trackBranch'; branch: string; remote: string }
+  | { kind: 'newBranch'; branch: string; start?: string }
+  | { kind: 'renameBranch'; old: string; branch: string }
+  | { kind: 'deleteBranch'; branch: string; remote?: string }
+  | { kind: 'fetch'; remote?: string; prune: boolean }
+  | { kind: 'pull'; remote?: string; branch?: string }
+  | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean }
+  | { kind: 'updateBranch'; remote: string; branch: string; upstream: string }
+  | { kind: 'remoteAdd'; name: string; url: string }
+  | { kind: 'remoteEdit'; old: string; name: string; url: string }
+  | { kind: 'remoteRemove'; name: string }
+  | { kind: 'stashSave'; message: string }
+  | { kind: 'stash'; operation: string; index: number; oid: string; branch?: string }
+  | { kind: 'cherryPick'; oids: string[] }
+  | { kind: 'tag'; name: string; oid: string }
+  | { kind: 'console'; command: string };
+
+export const native = {
+  active: isTauri(),
+  chooseFolder: () => open({ directory: true, multiple: false }),
+  open: (path: string) => invoke<Project>('open_repository', { path }),
+  status: (id: string) => invoke<Snapshot>('repository_status', { id }),
+  log: (id: string, version: number, offset: number, limit: number) =>
+    invoke<Page>('repository_log', { id, version, offset, limit }),
+  pathHistory: (id: string, version: number, path: string, revisions: string[]) =>
+    invoke<string[]>('path_history', { id, version, path, revisions }),
+  files: (id: string, version: number, revision: string) => invoke<File[]>('revision_files', { id, version, revision }),
+  diff: (id: string, version: number, side: string, revision: string | null, path: string) =>
+    invoke<Entry | null>('repository_diff', { id, version, side, revision, path }),
+  action: (id: string, action: Action, receive: (event: Output) => void) => {
+    const output = new Channel<Output>();
+    output.onmessage = receive;
+    return invoke<number>('repository_action', { id, action, output });
+  },
+  listen: (changed: (id: string, version: number) => void, warning: (message: string) => void) => {
+    void listen<{ id: string; version: number }>('repository-invalidated', ({ payload }) => changed(payload.id, payload.version));
+    void listen<string>('repository-warning', ({ payload }) => warning(payload));
+  },
+  load: () => invoke<Record<string, unknown> | null>('load_preferences'),
+  save: (preferences: Record<string, unknown>) => invoke<void>('save_preferences', { preferences }),
+};

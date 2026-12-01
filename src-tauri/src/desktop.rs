@@ -1,0 +1,304 @@
+use crate::{
+    commands::{Action, Event},
+    repository::{Entry, File, LogPage, Result, StatusSnapshot},
+    workspaces::{Project, Workspace, Workspaces},
+};
+use notify::{RecursiveMode, Watcher};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+    time::Duration,
+};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
+
+#[derive(Default)]
+struct Desktop {
+    repos: Workspaces,
+    watch: Mutex<Option<RepoWatch>>,
+    prefs: Mutex<()>,
+}
+
+struct RepoWatch {
+    watcher: notify::RecommendedWatcher,
+    paths: HashSet<PathBuf>,
+}
+
+#[derive(Clone, Serialize)]
+struct Invalidated {
+    id: String,
+    version: u64,
+}
+
+fn should_notify(path: &Path, repo: &Workspace) -> bool {
+    if !path.starts_with(&repo.workdir)
+        && !path.starts_with(&repo.gitdir)
+        && !path.starts_with(&repo.common)
+    {
+        return false;
+    }
+    if let Ok(relative) = path.strip_prefix(&repo.common) {
+        if relative.starts_with("objects") || relative.starts_with("logs") {
+            return false;
+        }
+    }
+    !path.extension().is_some_and(|suffix| suffix == "lock")
+}
+
+fn create_watcher(app: AppHandle) -> Result<RepoWatch> {
+    let (sender, receiver) = mpsc::channel::<notify::Result<notify::Event>>();
+    let watcher = notify::recommended_watcher(move |event| {
+        let _ = sender.send(event);
+    })
+    .map_err(|err| err.to_string())?;
+    std::thread::spawn(move || {
+        while let Ok(first) = receiver.recv() {
+            let mut events = vec![first];
+            while events.len() < 512 {
+                match receiver.recv_timeout(Duration::from_millis(150)) {
+                    Ok(event) => events.push(event),
+                    Err(_) => break,
+                }
+            }
+            let desktop = app.state::<Desktop>();
+            for repo in desktop.repos.all() {
+                let changed = events.iter().any(|event| match event {
+                    Ok(event) => {
+                        !matches!(event.kind, notify::EventKind::Access(_))
+                            && (event.need_rescan()
+                                || event.paths.iter().any(|path| should_notify(path, &repo)))
+                    }
+                    Err(_) => true,
+                });
+                if changed {
+                    for _ in 0..10 {
+                        if !repo.gitdir.join("index.lock").exists() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    let _ = app.emit(
+                        "repository-invalidated",
+                        Invalidated {
+                            id: repo.project.id.clone(),
+                            version: repo.invalidate(),
+                        },
+                    );
+                }
+            }
+        }
+    });
+    Ok(RepoWatch {
+        watcher,
+        paths: HashSet::new(),
+    })
+}
+
+fn watch_repository(app: &AppHandle, desktop: &Desktop, repo: &Workspace) -> Result<()> {
+    let mut guard = desktop.watch.lock().map_err(|err| err.to_string())?;
+    if guard.is_none() {
+        *guard = Some(create_watcher(app.clone())?);
+    }
+    let watch = guard.as_mut().expect("watcher initialized");
+    for path in [&repo.workdir, &repo.gitdir, &repo.common] {
+        if !watch.paths.contains(path) {
+            watch
+                .watcher
+                .watch(path, RecursiveMode::Recursive)
+                .map_err(|err| err.to_string())?;
+            watch.paths.insert(path.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn open_repository(app: AppHandle, path: String) -> Result<Project> {
+    blocking(move || {
+        let desktop = app.state::<Desktop>();
+        let repo = desktop.repos.open(&path)?;
+        if let Err(error) = watch_repository(&app, &desktop, &repo) {
+            let _ = app.emit("repository-warning", format!("File monitoring: {error}"));
+        }
+        Ok(repo.project.clone())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn repository_status(app: AppHandle, id: String) -> Result<StatusSnapshot> {
+    blocking(move || app.state::<Desktop>().repos.get(&id)?.status()).await
+}
+
+#[tauri::command]
+async fn repository_log(
+    app: AppHandle,
+    id: String,
+    version: u64,
+    offset: usize,
+    limit: usize,
+) -> Result<LogPage> {
+    blocking(move || {
+        app.state::<Desktop>()
+            .repos
+            .get(&id)?
+            .log(version, offset, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn path_history(
+    app: AppHandle,
+    id: String,
+    version: u64,
+    path: String,
+    revisions: Vec<String>,
+) -> Result<Vec<String>> {
+    blocking(move || {
+        app.state::<Desktop>()
+            .repos
+            .get(&id)?
+            .path_history(version, &path, &revisions)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn revision_files(
+    app: AppHandle,
+    id: String,
+    version: u64,
+    revision: String,
+) -> Result<Vec<File>> {
+    blocking(move || {
+        app.state::<Desktop>()
+            .repos
+            .get(&id)?
+            .files(version, &revision)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn repository_diff(
+    app: AppHandle,
+    id: String,
+    version: u64,
+    side: String,
+    revision: Option<String>,
+    path: String,
+) -> Result<Option<Entry>> {
+    blocking(move || {
+        app.state::<Desktop>()
+            .repos
+            .get(&id)?
+            .diff(version, &side, revision.as_deref(), &path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn repository_action(
+    app: AppHandle,
+    id: String,
+    action: Action,
+    output: Channel<Event>,
+) -> Result<i32> {
+    blocking(move || {
+        let workspace = app.state::<Desktop>().repos.get(&id)?;
+        workspace.execute(action, &|event| {
+            let _ = output.send(event);
+        })
+    })
+    .await
+}
+
+fn preference_path(app: &AppHandle) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("GITROOM_DATA_DIR") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("GITROOM_DATA_DIR must be an absolute directory.".into());
+        }
+        return Ok(path.join("workspaces.json"));
+    }
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join("workspaces.json"))
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn load_preferences(app: AppHandle) -> Result<Option<Value>> {
+    blocking(move || match fs::read(preference_path(&app)?) {
+        Ok(bytes) => {
+            let document: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+            Ok((document.get("version").and_then(Value::as_u64) == Some(1))
+                .then(|| document["state"].clone()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_preferences(app: AppHandle, preferences: Value) -> Result<()> {
+    blocking(move || {
+        let path = preference_path(&app)?;
+        let desktop = app.state::<Desktop>();
+        let _guard = desktop.prefs.lock().map_err(|err| err.to_string())?;
+        fs::create_dir_all(path.parent().expect("app data directory"))
+            .map_err(|err| err.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        let result = (|| {
+            let mut file = fs::File::create(&temporary).map_err(|err| err.to_string())?;
+            serde_json::to_writer(
+                &mut file,
+                &serde_json::json!({ "version": 1, "state": preferences }),
+            )
+            .map_err(|err| err.to_string())?;
+            file.flush()
+                .and_then(|_| file.sync_all())
+                .map_err(|err| err.to_string())?;
+            drop(file);
+            fs::rename(&temporary, &path).map_err(|err| err.to_string())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    })
+    .await
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Desktop::default())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            open_repository,
+            repository_status,
+            repository_log,
+            revision_files,
+            path_history,
+            repository_diff,
+            repository_action,
+            load_preferences,
+            save_preferences,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Gitroom desktop could not start");
+}

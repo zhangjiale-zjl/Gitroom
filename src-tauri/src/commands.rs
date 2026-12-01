@@ -1,0 +1,575 @@
+use crate::repository::{redact, Reader, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    path::{Component, Path},
+    process::{Command, Stdio},
+};
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Action {
+    Stage {
+        path: Option<String>,
+    },
+    Unstage {
+        path: Option<String>,
+    },
+    Hunk {
+        path: String,
+        side: String,
+        token: String,
+        version: u64,
+    },
+    Discard {
+        path: String,
+        untracked: bool,
+    },
+    Commit {
+        message: String,
+    },
+    Checkout {
+        branch: String,
+    },
+    CheckoutRevision {
+        oid: String,
+    },
+    TrackBranch {
+        branch: String,
+        remote: String,
+    },
+    NewBranch {
+        branch: String,
+        start: Option<String>,
+    },
+    RenameBranch {
+        old: String,
+        branch: String,
+    },
+    DeleteBranch {
+        branch: String,
+        remote: Option<String>,
+    },
+    Fetch {
+        remote: Option<String>,
+        prune: bool,
+    },
+    Pull {
+        remote: Option<String>,
+        branch: Option<String>,
+    },
+    Push {
+        remote: String,
+        branch: String,
+        target: String,
+        set_upstream: bool,
+    },
+    UpdateBranch {
+        remote: String,
+        branch: String,
+        upstream: String,
+    },
+    RemoteAdd {
+        name: String,
+        url: String,
+    },
+    RemoteEdit {
+        old: String,
+        name: String,
+        url: String,
+    },
+    RemoteRemove {
+        name: String,
+    },
+    StashSave {
+        message: String,
+    },
+    Stash {
+        operation: String,
+        index: usize,
+        oid: String,
+        branch: Option<String>,
+    },
+    CherryPick {
+        oids: Vec<String>,
+    },
+    Revert {
+        oid: String,
+    },
+    Tag {
+        name: String,
+        oid: String,
+    },
+    Merge {
+        oid: String,
+    },
+    Rebase {
+        oid: String,
+    },
+    Console {
+        command: String,
+    },
+}
+
+struct Invocation {
+    args: Vec<String>,
+    input: Option<Vec<u8>>,
+}
+
+impl Invocation {
+    fn new(args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            args: args.into_iter().map(Into::into).collect(),
+            input: None,
+        }
+    }
+}
+
+pub fn validate_path(value: &str) -> Result<&str> {
+    let path = Path::new(value);
+    if value.is_empty() || value.contains(['\0', '\\', ':']) ||
+        path.components().any(|component|
+            !matches!(component, Component::Normal(part) if !part.eq_ignore_ascii_case(".git"))) {
+        return Err("Choose a file within the working directory.".into());
+    }
+    Ok(value)
+}
+
+fn reference(value: &str) -> Result<&str> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.contains('\0')
+        || !git2::Reference::is_valid_name(&format!("refs/heads/{value}"))
+    {
+        return Err("Invalid Git reference name.".into());
+    }
+    Ok(value)
+}
+
+fn oid(value: &str) -> Result<&str> {
+    if value.len() != 40 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Expected a full commit hash.".into());
+    }
+    Ok(value)
+}
+
+fn name(value: &str) -> Result<&str> {
+    if value.starts_with('-') || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Invalid remote name.".into());
+    }
+    reference(value)
+}
+
+fn remote_url(value: &str) -> Result<&str> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.contains(['\0', '\r', '\n'])
+        || value.contains("::")
+    {
+        Err("Invalid remote URL.".into())
+    } else {
+        Ok(value)
+    }
+}
+
+fn set_path(mut args: Vec<String>, path: Option<&str>) -> Result<Invocation> {
+    if let Some(path) = path {
+        args.extend(["--".into(), format!(":(literal){}", validate_path(path)?)]);
+    }
+    Ok(Invocation::new(args))
+}
+
+fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invocation>> {
+    let command = match action {
+        Action::Stage { path: None } => Invocation::new(["add", "-A", "--", "."]),
+        Action::Stage { path } => set_path(vec!["add".into(), "-A".into()], path.as_deref())?,
+        Action::Unstage { path } => {
+            let exists = reader.git.head().is_ok();
+            let path = path.as_deref().or(Some("."));
+            if exists {
+                if path == Some(".") {
+                    Invocation::new(["restore", "--staged", "--", "."])
+                } else {
+                    set_path(vec!["restore".into(), "--staged".into()], path)?
+                }
+            } else if path == Some(".") {
+                Invocation::new(["rm", "-r", "--cached", "--ignore-unmatch", "--", "."])
+            } else {
+                set_path(
+                    vec!["rm".into(), "--cached".into(), "--ignore-unmatch".into()],
+                    path,
+                )?
+            }
+        }
+        Action::Discard { path, untracked } => {
+            let path = validate_path(&path)?;
+            let literal = format!(":(literal){path}");
+            if untracked {
+                let status = reader
+                    .git
+                    .status_file(Path::new(path))
+                    .map_err(|err| err.to_string())?;
+                if !status.contains(git2::Status::WT_NEW) {
+                    return Err("The file is no longer untracked.".into());
+                }
+                Invocation::new(["clean", "-f", "--", &literal])
+            } else {
+                Invocation::new(["restore", "--worktree", "--", &literal])
+            }
+        }
+        Action::Hunk {
+            path,
+            side,
+            token,
+            version,
+        } => {
+            if version != current {
+                return Err("The changes refreshed. Select the hunk again.".into());
+            }
+            let path = validate_path(&path)?;
+            let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+            match side.as_str() {
+                "index" => args.push("--reverse"),
+                "working" => {}
+                _ => return Err("Choose a staged or unstaged hunk.".into()),
+            }
+            let entry = reader
+                .diff(&side, None, path)?
+                .ok_or("The file no longer has changes.")?;
+            let hunk = entry
+                .hunks
+                .into_iter()
+                .find(|hunk| hunk.token.as_deref() == Some(&token))
+                .ok_or("The hunk has changed since it was displayed.")?;
+            let mut check = args.clone();
+            check.extend(["--check", "-"]);
+            args.push("-");
+            return Ok(vec![
+                Invocation {
+                    args: check.into_iter().map(str::to_owned).collect(),
+                    input: Some(hunk.patch.clone()),
+                },
+                Invocation {
+                    args: args.into_iter().map(str::to_owned).collect(),
+                    input: Some(hunk.patch),
+                },
+            ]);
+        }
+        Action::Commit { message } => {
+            if message.trim().is_empty() {
+                return Err("Enter a commit message.".into());
+            }
+            Invocation::new(["commit", "-m", &message])
+        }
+        Action::Checkout { branch } => {
+            Invocation::new(["switch", "--no-guess", reference(&branch)?])
+        }
+        Action::CheckoutRevision { oid: hash } => {
+            Invocation::new(["switch", "--detach", oid(&hash)?])
+        }
+        Action::TrackBranch { branch, remote } => {
+            let tracking = format!("refs/remotes/{}/{}", name(&remote)?, reference(&branch)?);
+            Invocation::new(["switch", "--track", "-c", &branch, &tracking])
+        }
+        Action::NewBranch { branch, start } => {
+            let mut args = vec!["switch", "-c", reference(&branch)?];
+            if let Some(start) = start.as_deref() {
+                args.push(oid(start)?);
+            }
+            Invocation::new(args)
+        }
+        Action::RenameBranch { old, branch } => {
+            Invocation::new(["branch", "-m", "--", reference(&old)?, reference(&branch)?])
+        }
+        Action::DeleteBranch { branch, remote } => {
+            let branch = reference(&branch)?;
+            if let Some(remote) = remote.as_deref() {
+                Invocation::new(["push", "--delete", name(remote)?, branch])
+            } else {
+                Invocation::new(["branch", "-d", "--", branch])
+            }
+        }
+        Action::Fetch { remote, prune } => {
+            let mut args = vec!["fetch"];
+            if prune {
+                args.push("--prune");
+            }
+            args.push(match remote.as_deref() {
+                Some(remote) => name(remote)?,
+                None => "--all",
+            });
+            Invocation::new(args)
+        }
+        Action::Pull { remote, branch } => {
+            let mut args = vec!["pull", "--ff-only"];
+            if let Some(remote) = remote.as_deref() {
+                args.push(name(remote)?);
+                if let Some(branch) = branch.as_deref() {
+                    args.push(reference(branch)?);
+                }
+            }
+            Invocation::new(args)
+        }
+        Action::Push {
+            remote,
+            branch,
+            target,
+            set_upstream,
+        } => {
+            let refspec = format!(
+                "refs/heads/{}:refs/heads/{}",
+                reference(&branch)?,
+                reference(&target)?
+            );
+            let mut args = vec!["push"];
+            if set_upstream {
+                args.push("--set-upstream");
+            }
+            args.extend([name(&remote)?, &refspec]);
+            Invocation::new(args)
+        }
+        Action::UpdateBranch {
+            remote,
+            branch,
+            upstream,
+        } => {
+            let refspec = format!(
+                "refs/heads/{}:refs/heads/{}",
+                reference(&upstream)?,
+                reference(&branch)?
+            );
+            Invocation::new(["fetch", name(&remote)?, &refspec])
+        }
+        Action::RemoteAdd { name: remote, url } => {
+            Invocation::new(["remote", "add", name(&remote)?, remote_url(&url)?])
+        }
+        Action::RemoteEdit {
+            old,
+            name: remote,
+            url,
+        } => {
+            let old = name(&old)?;
+            let remote = name(&remote)?;
+            let url = remote_url(&url)?;
+            let mut steps = vec![];
+            if old != remote {
+                steps.push(Invocation::new(["remote", "rename", old, remote]));
+            }
+            steps.push(Invocation::new(["remote", "set-url", remote, url]));
+            return Ok(steps);
+        }
+        Action::RemoteRemove { name: remote } => {
+            Invocation::new(["remote", "remove", name(&remote)?])
+        }
+        Action::StashSave { message } => {
+            Invocation::new(["stash", "push", "--include-untracked", "-m", &message])
+        }
+        Action::Stash {
+            operation,
+            index,
+            oid: expected,
+            branch,
+        } => {
+            let selector = format!("stash@{{{index}}}");
+            let actual = reader
+                .git
+                .revparse_single(&selector)
+                .map_err(|_| "Stash entry disappeared.")?
+                .id()
+                .to_string();
+            if actual != oid(&expected)? {
+                return Err("The Stash list changed. Select the entry again.".into());
+            }
+            match operation.as_str() {
+                "apply" | "pop" => Invocation::new(["stash", &operation, "--index", &selector]),
+                "drop" => Invocation::new(["stash", "drop", &selector]),
+                "branch" => Invocation::new([
+                    "stash",
+                    "branch",
+                    reference(branch.as_deref().ok_or("Enter a branch name.")?)?,
+                    &selector,
+                ]),
+                _ => return Err("Unknown Stash operation.".into()),
+            }
+        }
+        Action::CherryPick { oids } => {
+            if oids.is_empty() || oids.len() > 100 {
+                return Err("Select up to 100 commits.".into());
+            }
+            let mut args = vec!["cherry-pick", "--"];
+            for hash in &oids {
+                args.push(oid(hash)?);
+            }
+            Invocation::new(args)
+        }
+        Action::Revert { oid: hash } => Invocation::new(["revert", "--no-edit", "--", oid(&hash)?]),
+        Action::Tag {
+            name: tag,
+            oid: hash,
+        } => Invocation::new(["tag", "--", reference(&tag)?, oid(&hash)?]),
+        Action::Merge { oid: hash } => Invocation::new(["merge", "--no-edit", "--", oid(&hash)?]),
+        Action::Rebase { oid: hash } => Invocation::new(["rebase", "--", oid(&hash)?]),
+        Action::Console { command } => {
+            let args: Vec<_> = command.split_whitespace().collect();
+            match args.as_slice() {
+                ["git", "status"] | ["git", "branch"] | ["git", "branch", "-a"] |
+                ["git", "log"] | ["git", "log", "--oneline"] | ["git", "diff"] |
+                ["git", "diff", "--staged" | "--cached"] => Invocation::new(args.into_iter().skip(1)),
+                _ => return Err("Available commands: git status, git branch [-a], git log [--oneline], git diff [--staged].".into()),
+            }
+        }
+    };
+    Ok(vec![command])
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub stream: &'static str,
+    pub text: String,
+    pub exit: Option<i32>,
+}
+
+pub fn run(
+    action: Action,
+    reader: &Reader,
+    version: u64,
+    path: &Path,
+    emit: &(impl Fn(Event) + Sync),
+) -> Result<i32> {
+    let invocations = arguments(action, reader, version)?;
+    let mut code = 0;
+    for invocation in invocations {
+        code = execute(path, invocation, emit)?;
+        if code != 0 {
+            break;
+        }
+    }
+    Ok(code)
+}
+
+fn execute(path: &Path, invocation: Invocation, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
+    let mut args = invocation.args;
+    if args[0] == "log" {
+        args.push("--max-count=100".into());
+    }
+    emit(Event {
+        stream: "command",
+        text: format!(
+            "git {}",
+            args.iter()
+                .map(|arg| {
+                    let value = redact(arg);
+                    if value.chars().any(char::is_whitespace) {
+                        format!("{value:?}")
+                    } else {
+                        value
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        exit: None,
+    });
+    let mut command = Command::new("git");
+    command
+        .current_dir(path)
+        .args(["--no-pager", "-c", "color.ui=never"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(if invocation.input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Git could not start: {error}"))?;
+    let stdout = child.stdout.take().expect("stdout piped");
+    let stderr = child.stderr.take().expect("stderr piped");
+    let mut stdin = child.stdin.take();
+    let status = std::thread::scope(|scope| {
+        scope.spawn(|| relay(stdout, "stdout", emit));
+        scope.spawn(|| relay(stderr, "stderr", emit));
+        if let (Some(input), Some(mut pipe)) = (invocation.input, stdin.take()) {
+            scope.spawn(move || {
+                let _ = pipe.write_all(&input);
+            });
+        }
+        child.wait()
+    })
+    .map_err(|error| error.to_string())?;
+    let code = status.code().unwrap_or(1);
+    emit(Event {
+        stream: "exit",
+        text: String::new(),
+        exit: Some(code),
+    });
+    Ok(code)
+}
+
+fn relay(mut pipe: impl Read, stream: &'static str, emit: &impl Fn(Event)) {
+    let mut limited = false;
+    let mut size = 0;
+    let mut buffer = [0; 4096];
+    let mut pending = Vec::new();
+    while let Ok(count) = pipe.read(&mut buffer) {
+        if count == 0 {
+            break;
+        }
+        if size >= 512 * 1024 {
+            if !limited {
+                emit(Event {
+                    stream,
+                    text: "\n[output truncated]\n".into(),
+                    exit: None,
+                });
+                limited = true;
+            }
+            continue;
+        }
+        size += count;
+        pending.extend_from_slice(&buffer[..count]);
+        let end = pending
+            .iter()
+            .rposition(|byte| matches!(byte, b'\n' | b'\r'))
+            .map(|index| index + 1);
+        if let Some(end) = end {
+            emit(Event {
+                stream,
+                text: redact(&String::from_utf8_lossy(&pending[..end])),
+                exit: None,
+            });
+            pending.drain(..end);
+        } else if pending.len() >= 16 * 1024 {
+            emit(Event {
+                stream,
+                text: "[long output line omitted]\n".into(),
+                exit: None,
+            });
+            pending.clear();
+        }
+    }
+    if !pending.is_empty() {
+        emit(Event {
+            stream,
+            text: redact(&String::from_utf8_lossy(&pending)),
+            exit: None,
+        });
+    }
+}

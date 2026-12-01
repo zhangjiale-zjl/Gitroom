@@ -1,0 +1,646 @@
+use git2::{
+    Delta, Diff, DiffFindOptions, DiffOptions, Oid, Patch, Repository, Sort, Status, StatusOptions,
+};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+};
+
+pub type Result<T> = std::result::Result<T, String>;
+pub type File = (char, String, usize, usize);
+pub type Line = (u32, u32, char, String);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    pub lines: Vec<Line>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip)]
+    pub patch: Vec<u8>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Entry {
+    pub item: File,
+    pub hunks: Vec<Hunk>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Branch {
+    name: String,
+    oid: String,
+    remote: Option<String>,
+    upstream: Option<String>,
+    ahead: usize,
+    behind: usize,
+}
+
+#[derive(Serialize)]
+pub struct Remote {
+    name: String,
+    url: String,
+    branches: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Commit {
+    pub oid: String,
+    message: String,
+    body: String,
+    author: String,
+    authored: i64,
+    committed: i64,
+    parents: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPage {
+    pub rows: Vec<Commit>,
+    pub more: bool,
+    pub next_offset: usize,
+}
+
+#[derive(Serialize)]
+pub struct Change {
+    path: String,
+    index: Option<char>,
+    working: Option<char>,
+    unmerged: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    id: String,
+    name: String,
+    oid: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Worktree {
+    pub path: String,
+    branch: String,
+    locked: bool,
+    missing: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSnapshot {
+    pub version: u64,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub unborn: bool,
+    pub branches: Vec<Branch>,
+    pub remotes: Vec<Remote>,
+    pub tags: BTreeMap<String, String>,
+    pub changes: Vec<Change>,
+    pub stash: Vec<Saved>,
+    pub worktrees: Vec<Worktree>,
+}
+
+pub struct Reader {
+    pub git: Repository,
+    objects: Option<gix::ThreadSafeRepository>,
+}
+
+fn error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+pub fn redact(value: &str) -> String {
+    let mut rest = value;
+    let mut result = String::with_capacity(value.len());
+    while let Some(index) = rest.find("://") {
+        let start = index + 3;
+        result.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| c == '/' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            result.push_str("***@");
+            result.push_str(host);
+        } else {
+            result.push_str(authority);
+        }
+        rest = &rest[end..];
+    }
+    result.push_str(rest);
+    result
+}
+
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let git = Repository::discover(path).map_err(error)?;
+        if git.is_bare() {
+            return Err("Choose a Git working directory.".into());
+        }
+        let objects = gix::open(git.workdir().expect("non-bare repository"))
+            .ok()
+            .map(|repo| repo.into_sync());
+        Ok(Self { git, objects })
+    }
+
+    pub fn intent_path(&self) -> Result<PathBuf> {
+        dunce::canonicalize(self.git.workdir().expect("non-bare repository")).map_err(error)
+    }
+
+    fn read_head(&self) -> (Option<String>, Option<String>, bool) {
+        match self.git.head() {
+            Ok(head) => (
+                head.target().map(|id| id.to_string()),
+                head.is_branch()
+                    .then(|| head.shorthand().unwrap_or_default().into()),
+                false,
+            ),
+            Err(err) if err.code() == git2::ErrorCode::UnbornBranch => (
+                None,
+                self.git.find_reference("HEAD").ok().and_then(|head| {
+                    head.symbolic_target()
+                        .and_then(|value| value.strip_prefix("refs/heads/"))
+                        .map(str::to_owned)
+                }),
+                true,
+            ),
+            Err(_) => (None, None, false),
+        }
+    }
+
+    fn references(&self) -> Result<(Vec<Branch>, Vec<Remote>, BTreeMap<String, String>)> {
+        let mut branches = Vec::new();
+        let mut remotes: BTreeMap<String, Remote> = self
+            .git
+            .remotes()
+            .map_err(error)?
+            .iter()
+            .flatten()
+            .map(|name| {
+                let url = self
+                    .git
+                    .find_remote(name)
+                    .ok()
+                    .and_then(|remote| remote.url().map(redact))
+                    .unwrap_or_default();
+                (
+                    name.to_owned(),
+                    Remote {
+                        name: name.into(),
+                        url,
+                        branches: BTreeMap::new(),
+                    },
+                )
+            })
+            .collect();
+        let mut tags = BTreeMap::new();
+        for reference in self.git.references().map_err(error)? {
+            let reference = reference.map_err(error)?;
+            let Some(name) = reference.name() else {
+                continue;
+            };
+            let Ok(object) = reference.peel_to_commit() else {
+                continue;
+            };
+            let oid = object.id().to_string();
+            if let Some(short) = name.strip_prefix("refs/heads/") {
+                let upstream_ref = self
+                    .git
+                    .branch_upstream_name(name)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned));
+                let remote = self
+                    .git
+                    .branch_upstream_remote(name)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned));
+                let upstream = self.git.branch_upstream_merge(name).ok().and_then(|value| {
+                    value
+                        .as_str()
+                        .and_then(|name| name.strip_prefix("refs/heads/"))
+                        .map(str::to_owned)
+                });
+                let (ahead, behind) = upstream_ref
+                    .as_deref()
+                    .and_then(|name| self.git.refname_to_id(name).ok())
+                    .and_then(|other| self.git.graph_ahead_behind(object.id(), other).ok())
+                    .unwrap_or_default();
+                branches.push(Branch {
+                    name: short.into(),
+                    oid,
+                    remote,
+                    upstream,
+                    ahead,
+                    behind,
+                });
+            } else if let Some(short) = name.strip_prefix("refs/remotes/") {
+                if reference.symbolic_target().is_none() {
+                    if let Some((remote, branch)) = short.split_once('/') {
+                        if let Some(target) = remotes.get_mut(remote) {
+                            target.branches.insert(branch.into(), oid);
+                        }
+                    }
+                }
+            } else if let Some(short) = name.strip_prefix("refs/tags/") {
+                tags.insert(short.into(), oid);
+            }
+        }
+        Ok((branches, remotes.into_values().collect(), tags))
+    }
+
+    fn changes(&self) -> Result<Vec<Change>> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .renames_head_to_index(true)
+            .renames_index_to_workdir(true);
+        let statuses = self.git.statuses(Some(&mut options)).map_err(error)?;
+        let mut entries = Vec::with_capacity(statuses.len());
+        for entry in statuses.iter() {
+            let Some(path) = entry.path() else {
+                continue;
+            };
+            let status = entry.status();
+            let unmerged = status.contains(Status::CONFLICTED);
+            let index = status_kind(
+                status,
+                [
+                    Status::INDEX_NEW,
+                    Status::INDEX_DELETED,
+                    Status::INDEX_RENAMED,
+                    Status::INDEX_MODIFIED | Status::INDEX_TYPECHANGE,
+                ],
+            );
+            let working = if unmerged {
+                Some('U')
+            } else {
+                status_kind(
+                    status,
+                    [
+                        Status::WT_NEW,
+                        Status::WT_DELETED,
+                        Status::WT_RENAMED,
+                        Status::WT_MODIFIED | Status::WT_TYPECHANGE,
+                    ],
+                )
+            };
+            entries.push(Change {
+                path: path.into(),
+                index,
+                working,
+                unmerged,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn status(&mut self, version: u64) -> Result<StatusSnapshot> {
+        let (head, branch, unborn) = self.read_head();
+        self.git
+            .index()
+            .and_then(|mut index| index.read(true))
+            .map_err(error)?;
+        let (branches, remotes, tags) = self.references()?;
+        let changes = self.changes()?;
+        let mut stash = Vec::new();
+        self.git
+            .stash_foreach(|index, name, oid| {
+                stash.push(Saved {
+                    id: format!("stash@{{{index}}}"),
+                    name: name.into(),
+                    oid: oid.to_string(),
+                });
+                true
+            })
+            .map_err(error)?;
+        let mut worktrees: Vec<_> = self
+            .git
+            .worktrees()
+            .map_err(error)?
+            .iter()
+            .flatten()
+            .filter_map(|name| self.git.find_worktree(name).ok())
+            .map(|tree| {
+                let path = tree.path();
+                let branch = Repository::open(path)
+                    .ok()
+                    .and_then(|repo| {
+                        let head = repo.head().ok()?;
+                        if head.is_branch() {
+                            return head.shorthand().map(str::to_owned);
+                        }
+                        head.target()
+                            .map(|oid| format!("detached {:.8}", oid.to_string()))
+                    })
+                    .unwrap_or_default();
+                Worktree {
+                    path: dunce::canonicalize(path)
+                        .unwrap_or_else(|_| path.to_path_buf())
+                        .to_string_lossy()
+                        .into_owned(),
+                    branch,
+                    missing: !path.is_dir(),
+                    locked: tree
+                        .is_locked()
+                        .map(|status| status != git2::WorktreeLockStatus::Unlocked)
+                        .unwrap_or(false),
+                }
+            })
+            .collect();
+        if self.git.is_worktree() {
+            if let Ok(main) = Repository::open(self.git.commondir()) {
+                if let Some(path) = main.workdir() {
+                    let branch = main
+                        .head()
+                        .ok()
+                        .and_then(|head| head.shorthand().map(str::to_owned))
+                        .unwrap_or_default();
+                    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                    worktrees.insert(
+                        0,
+                        Worktree {
+                            path: path.to_string_lossy().into_owned(),
+                            branch,
+                            locked: false,
+                            missing: !path.is_dir(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(StatusSnapshot {
+            version,
+            head,
+            branch,
+            unborn,
+            branches,
+            remotes,
+            tags,
+            changes,
+            stash,
+            worktrees,
+        })
+    }
+
+    pub fn log(&self, offset: usize, limit: usize) -> Result<LogPage> {
+        let limit = limit.clamp(1, 300);
+        let mut walk = self.git.revwalk().map_err(error)?;
+        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(error)?;
+        let mut tips = Vec::new();
+        for reference in self.git.references().map_err(error)?.flatten() {
+            let eligible = reference.name().is_some_and(|value| {
+                ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                    .iter()
+                    .any(|prefix| value.starts_with(prefix))
+            });
+            if eligible {
+                if let Ok(commit) = reference.peel_to_commit() {
+                    tips.push(commit.id());
+                }
+            }
+        }
+        if let Ok(oid) = self.git.refname_to_id("HEAD") {
+            tips.push(oid);
+        }
+        tips.sort_unstable();
+        tips.dedup();
+        for tip in &tips {
+            walk.push(*tip).map_err(error)?;
+        }
+        let mut object_repo = self.objects.as_ref().map(|repo| repo.to_thread_local());
+        if let Some(repo) = object_repo.as_mut() {
+            repo.object_cache_size(4 * 1024 * 1024);
+        }
+        let collect_commit = |id| {
+            if let Some(row) = object_repo.as_ref().and_then(|repo| gix_row(repo, id)) {
+                return Ok(row);
+            }
+            let commit = self.git.find_commit(id).map_err(error)?;
+            let author = commit.author();
+            Ok(Commit {
+                oid: id.to_string(),
+                message: commit.summary().unwrap_or_default().into(),
+                body: commit.body().unwrap_or_default().trim().into(),
+                author: author.name().unwrap_or_default().into(),
+                authored: author.when().seconds(),
+                committed: commit.time().seconds(),
+                parents: commit.parent_ids().map(|id| id.to_string()).collect(),
+            })
+        };
+        let mut ids = walk
+            .skip(offset)
+            .take(limit + 1)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(error)?;
+        let more = ids.len() > limit;
+        ids.truncate(limit);
+        let next_offset = offset + ids.len();
+        if offset == 0 {
+            let visible: std::collections::HashSet<_> = ids.iter().copied().collect();
+            ids.extend(tips.into_iter().filter(|oid| !visible.contains(oid)));
+        }
+        let rows = ids.into_iter().map(collect_commit).collect::<Result<_>>()?;
+        Ok(LogPage {
+            rows,
+            more,
+            next_offset,
+        })
+    }
+
+    pub fn path_history(&self, path: &str, revisions: &[String]) -> Result<Vec<String>> {
+        if revisions.len() > 300 {
+            return Err("Path history accepts up to 300 revisions.".into());
+        }
+        let mut matches = Vec::new();
+        for revision in revisions {
+            if self.revision_diff(revision, Some(path))?.deltas().len() != 0 {
+                matches.push(revision.clone());
+            }
+        }
+        Ok(matches)
+    }
+
+    pub fn revision_files(&self, revision: &str) -> Result<Vec<File>> {
+        let diff = self.revision_diff(revision, None)?;
+        (0..diff.deltas().len())
+            .map(|index| entry(&diff, index).map(|entry| entry.item))
+            .collect()
+    }
+
+    pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {
+        let diff = match side {
+            "revision" => self.revision_diff(revision.ok_or("Missing revision")?, Some(path))?,
+            "index" | "working" => self.local_diff(side, path)?,
+            _ => return Err("Unsupported Diff view.".into()),
+        };
+        let index = diff.deltas().position(|delta| {
+            delta
+                .new_file()
+                .path_bytes()
+                .or(delta.old_file().path_bytes())
+                == Some(path.as_bytes())
+        });
+        index.map(|index| entry(&diff, index)).transpose()
+    }
+
+    fn revision_diff(&self, revision: &str, path: Option<&str>) -> Result<Diff<'_>> {
+        let id = Oid::from_str(revision).map_err(error)?;
+        let commit = self.git.find_commit(id).map_err(error)?;
+        let tree = commit.tree().map_err(error)?;
+        let parent = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
+        let mut options = diff_options(path);
+        let mut diff = self
+            .git
+            .diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut options))
+            .map_err(error)?;
+        if path.is_none() {
+            diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+                .map_err(error)?;
+        }
+        Ok(diff)
+    }
+
+    fn local_diff(&self, side: &str, path: &str) -> Result<Diff<'_>> {
+        let mut options = diff_options(Some(path));
+        if side == "index" {
+            let tree = self
+                .git
+                .head()
+                .ok()
+                .and_then(|head| head.peel_to_tree().ok());
+            self.git
+                .diff_tree_to_index(tree.as_ref(), None, Some(&mut options))
+                .map_err(error)
+        } else {
+            options
+                .include_untracked(true)
+                .show_untracked_content(true)
+                .recurse_untracked_dirs(true);
+            self.git
+                .diff_index_to_workdir(None, Some(&mut options))
+                .map_err(error)
+        }
+    }
+}
+
+fn status_kind(status: Status, flags: [Status; 4]) -> Option<char> {
+    flags
+        .into_iter()
+        .zip(['A', 'D', 'R', 'M'])
+        .find(|(flag, _)| status.intersects(*flag))
+        .map(|(_, kind)| kind)
+}
+
+fn gix_row(repo: &gix::Repository, id: Oid) -> Option<Commit> {
+    let oid = id.to_string();
+    let commit = repo
+        .find_commit(gix::ObjectId::from_hex(oid.as_bytes()).ok()?)
+        .ok()?;
+    let decoded = commit.decode().ok()?;
+    let author = decoded.author().ok()?;
+    let committer = decoded.committer().ok()?;
+    let message = String::from_utf8_lossy(decoded.message.as_ref());
+    let (title, body) = message.split_once('\n').unwrap_or((&message, ""));
+    Some(Commit {
+        oid,
+        message: title.trim().into(),
+        body: body.trim().into(),
+        author: String::from_utf8_lossy(author.name.as_ref()).into_owned(),
+        authored: author.time().ok()?.seconds,
+        committed: committer.time().ok()?.seconds,
+        parents: commit.parent_ids().map(|id| id.to_string()).collect(),
+    })
+}
+
+fn diff_options(path: Option<&str>) -> DiffOptions {
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    if let Some(path) = path {
+        options.disable_pathspec_match(true).pathspec(path);
+    }
+    options
+}
+
+fn entry(diff: &Diff<'_>, index: usize) -> Result<Entry> {
+    let delta = diff.get_delta(index).ok_or("Diff file disappeared.")?;
+    let path = delta
+        .new_file()
+        .path()
+        .or_else(|| delta.old_file().path())
+        .ok_or("Diff file has no path.")?;
+    let kind = match delta.status() {
+        Delta::Added | Delta::Untracked => 'A',
+        Delta::Deleted => 'D',
+        Delta::Renamed => 'R',
+        Delta::Conflicted => 'U',
+        _ => 'M',
+    };
+    let mut hunks = Vec::new();
+    let mut totals = (0, 0);
+    if let Some(mut patch) = Patch::from_diff(diff, index).map_err(error)? {
+        let (_, added, removed) = patch.line_stats().map_err(error)?;
+        totals = (added, removed);
+        let output = patch.to_buf().map_err(error)?;
+        let bytes: &[u8] = output.as_ref();
+        let mut offsets = Vec::new();
+        let mut offset = 0;
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if line.starts_with(b"@@ ") {
+                offsets.push(offset);
+            }
+            offset += line.len();
+        }
+        offsets.push(bytes.len());
+        for block in 0..patch.num_hunks() {
+            let (_, count) = patch.hunk(block).map_err(error)?;
+            let mut lines = Vec::new();
+            for index in 0..count {
+                let line = patch.line_in_hunk(block, index).map_err(error)?;
+                let mark = line.origin();
+                if !matches!(mark, '+' | '-' | ' ') {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(line.content());
+                lines.push((
+                    line.old_lineno().unwrap_or(0),
+                    line.new_lineno().unwrap_or(0),
+                    mark,
+                    text.trim_end_matches('\n').trim_end_matches('\r').into(),
+                ));
+            }
+            let mut payload = Vec::new();
+            if offsets.len() == patch.num_hunks() + 1 {
+                payload.extend_from_slice(&bytes[..offsets[0]]);
+                payload.extend_from_slice(&bytes[offsets[block]..offsets[block + 1]]);
+            }
+            let token = (!payload.is_empty()).then(|| {
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                payload.hash(&mut hash);
+                format!("{:016x}", hash.finish())
+            });
+            hunks.push(Hunk {
+                lines,
+                token,
+                patch: payload,
+            });
+        }
+    }
+    Ok(Entry {
+        item: (
+            kind,
+            path.to_string_lossy().replace('\\', "/"),
+            totals.0,
+            totals.1,
+        ),
+        hunks,
+    })
+}

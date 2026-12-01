@@ -1,0 +1,324 @@
+use crate::{
+    commands::{Action, Event},
+    repository::Reader,
+    workspaces::Workspaces,
+};
+use std::{fs, path::Path, process::Command, sync::Mutex};
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(path)
+        .args(args)
+        .output()
+        .expect("git executable");
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn initialize(path: &Path) {
+    git(path, &["init", "-b", "main"]);
+    git(path, &["config", "user.name", "Gitroom Test"]);
+    git(path, &["config", "user.email", "gitroom@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    git(path, &["config", "commit.gpgsign", "false"]);
+}
+
+#[test]
+fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("working tree");
+    let remote = temporary.path().join("remote.git");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&remote).unwrap();
+    initialize(&root);
+    git(&remote, &["init", "--bare", "-b", "main"]);
+    let base = (1..=40)
+        .map(|index| format!("old {index}\n"))
+        .collect::<String>();
+    fs::write(root.join("engine file.txt"), &base).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "Base commit"]);
+    let remote_url = format!(
+        "file:///{}",
+        remote
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20")
+    );
+    git(&root, &["remote", "add", "origin", &remote_url]);
+    git(&root, &["push", "--set-upstream", "origin", "main"]);
+    let workspaces = Workspaces::default();
+    let active = workspaces.open(root.to_str().unwrap()).unwrap();
+    let same = workspaces.open(root.to_str().unwrap()).unwrap();
+    assert_eq!(active.project.id, same.project.id);
+
+    let changes = base
+        .replace("old 4\n", "staged change\n")
+        .replace("old 30\n", "unstaged change\n");
+    fs::write(root.join("engine file.txt"), changes).unwrap();
+    let snapshot = active.status().unwrap();
+    let patch = active
+        .diff(snapshot.version, "working", None, "engine file.txt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(patch.hunks.len(), 2);
+    let token = patch.hunks[0].token.clone().unwrap();
+    let output = Mutex::new(Vec::<Event>::new());
+    let emit = |event| output.lock().unwrap().push(event);
+    assert_eq!(
+        active
+            .execute(
+                Action::Hunk {
+                    path: "engine file.txt".into(),
+                    side: "working".into(),
+                    token: token.clone(),
+                    version: snapshot.version
+                },
+                &emit
+            )
+            .unwrap(),
+        0
+    );
+    assert!(git(&root, &["diff", "--cached"]).contains("staged change"));
+    assert!(!git(&root, &["diff", "--cached"]).contains("unstaged change"));
+    assert!(git(&root, &["diff"]).contains("unstaged change"));
+    assert!(active
+        .execute(
+            Action::Hunk {
+                path: "engine file.txt".into(),
+                side: "working".into(),
+                token,
+                version: snapshot.version
+            },
+            &emit
+        )
+        .is_err());
+
+    let staged = active.status().unwrap();
+    let patch = active
+        .diff(staged.version, "index", None, "engine file.txt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        active
+            .execute(
+                Action::Hunk {
+                    path: "engine file.txt".into(),
+                    side: "index".into(),
+                    token: patch.hunks[0].token.clone().unwrap(),
+                    version: staged.version
+                },
+                &emit
+            )
+            .unwrap(),
+        0
+    );
+    assert!(git(&root, &["diff", "--cached"]).is_empty());
+
+    let fresh = active.status().unwrap();
+    let patch = active
+        .diff(fresh.version, "working", None, "engine file.txt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        active
+            .execute(
+                Action::Hunk {
+                    path: "engine file.txt".into(),
+                    side: "working".into(),
+                    token: patch.hunks[0].token.clone().unwrap(),
+                    version: fresh.version
+                },
+                &emit
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        active
+            .execute(
+                Action::Commit {
+                    message: "Partial commit".into()
+                },
+                &emit
+            )
+            .unwrap(),
+        0
+    );
+    let committed = git(&root, &["show", "HEAD:engine file.txt"]);
+    assert!(committed.contains("staged change"));
+    assert!(!committed.contains("unstaged change"));
+    assert!(git(&root, &["diff"]).contains("unstaged change"));
+    let snapshot = active.status().unwrap();
+    let head = snapshot.head.clone().unwrap();
+    let page = active.log(snapshot.version, 0, 1).unwrap();
+    assert!(page.more);
+    assert_eq!(page.rows[0].oid, head);
+    let files = active.files(snapshot.version, &head).unwrap();
+    assert_eq!(files, vec![('M', "engine file.txt".into(), 1, 1)]);
+    assert_eq!(
+        active
+            .execute(
+                Action::Push {
+                    remote: "origin".into(),
+                    branch: "main".into(),
+                    target: "main".into(),
+                    set_upstream: false
+                },
+                &emit
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(git(&remote, &["rev-parse", "main"]).trim(), head);
+    let entries = output.lock().unwrap();
+    assert!(entries
+        .iter()
+        .any(|item| item.stream == "command" && item.text.starts_with("git apply")));
+    assert!(entries.iter().any(|item| item.exit == Some(0)));
+}
+
+#[test]
+fn native_workflow_reads_empty_repository_and_untracked_files() {
+    let root = tempfile::tempdir().unwrap();
+    initialize(root.path());
+    let workspaces = Workspaces::default();
+    let workspace = workspaces.open(root.path().to_str().unwrap()).unwrap();
+    let snapshot = workspace.status().unwrap();
+    assert!(snapshot.unborn);
+    assert_eq!(snapshot.branch.as_deref(), Some("main"));
+    assert!(workspace
+        .log(snapshot.version, 0, 25)
+        .unwrap()
+        .rows
+        .is_empty());
+    fs::write(root.path().join("新增.txt"), "new file\n").unwrap();
+    let patch = workspace
+        .diff(snapshot.version, "working", None, "新增.txt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(patch.item.0, 'A');
+    assert_eq!(patch.hunks[0].lines[0].3, "new file");
+    assert!(workspace
+        .diff(snapshot.version, "working", None, "../outside.txt")
+        .is_err());
+    assert!(Reader::open(&root.path().join("absent")).is_err());
+}
+
+#[test]
+fn linked_worktrees_have_independent_workspace_ids() {
+    let temporary = tempfile::tempdir().unwrap();
+    let main = temporary.path().join("main");
+    let linked = temporary.path().join("linked");
+    fs::create_dir(&main).unwrap();
+    initialize(&main);
+    git(&main, &["commit", "--allow-empty", "-m", "Base"]);
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/linked",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let workspaces = Workspaces::default();
+    let left = workspaces.open(main.to_str().unwrap()).unwrap();
+    let right = workspaces.open(linked.to_str().unwrap()).unwrap();
+    assert_ne!(left.project.id, right.project.id);
+    assert_eq!(left.common, right.common);
+    assert_eq!(left.status().unwrap().branch.as_deref(), Some("main"));
+    assert_eq!(
+        right.status().unwrap().branch.as_deref(),
+        Some("feature/linked")
+    );
+    assert!(left
+        .status()
+        .unwrap()
+        .worktrees
+        .iter()
+        .any(|tree| tree.path == right.project.path));
+    assert!(right
+        .status()
+        .unwrap()
+        .worktrees
+        .iter()
+        .any(|tree| tree.path == left.project.path));
+}
+
+#[test]
+fn native_workflow_stash_and_checkout_use_real_refs() {
+    let root = tempfile::tempdir().unwrap();
+    initialize(root.path());
+    git(root.path(), &["commit", "--allow-empty", "-m", "Base"]);
+    let workspaces = Workspaces::default();
+    let workspace = workspaces.open(root.path().to_str().unwrap()).unwrap();
+    fs::write(root.path().join("notes.txt"), "stash this").unwrap();
+    let sink = |_: Event| {};
+    assert_eq!(
+        workspace
+            .execute(
+                Action::StashSave {
+                    message: "Notes".into()
+                },
+                &sink
+            )
+            .unwrap(),
+        0
+    );
+    assert!(!root.path().join("notes.txt").exists());
+    let oid = git(root.path(), &["rev-parse", "stash@{0}"])
+        .trim()
+        .to_owned();
+    assert_eq!(
+        workspace
+            .execute(
+                Action::Stash {
+                    operation: "pop".into(),
+                    index: 0,
+                    oid,
+                    branch: None
+                },
+                &sink
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("notes.txt")).unwrap(),
+        "stash this"
+    );
+    assert_eq!(
+        workspace
+            .execute(
+                Action::NewBranch {
+                    branch: "feature/demo".into(),
+                    start: None
+                },
+                &sink
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        workspace.status().unwrap().branch.as_deref(),
+        Some("feature/demo")
+    );
+    assert_eq!(
+        workspace
+            .execute(
+                Action::Checkout {
+                    branch: "main".into()
+                },
+                &sink
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(workspace.status().unwrap().branch.as_deref(), Some("main"));
+}
