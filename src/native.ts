@@ -30,7 +30,7 @@ export type Action =
   | { kind: 'trackBranch'; branch: string; remote: string }
   | { kind: 'newBranch'; branch: string; start?: string }
   | { kind: 'renameBranch'; old: string; branch: string }
-  | { kind: 'deleteBranch'; branch: string; remote?: string }
+  | { kind: 'deleteBranch'; branch: string; remote?: string; localBranches?: string[] }
   | { kind: 'fetch'; remote?: string; prune: boolean }
   | { kind: 'pull'; remote?: string; branch?: string }
   | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean }

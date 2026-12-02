@@ -385,9 +385,10 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .dialog-content p {color: var(--muted); margin: 6px 0; line-height: 1.5; overflow-wrap: anywhere}
 .dialog-label {display: grid; gap: 5px; margin-bottom: 8px}
 .dialog-content textarea {width: 100%; resize: vertical}
-.reset-modes {display: grid; border: 1px solid var(--line); border-radius: 5px; margin: 8px 0 0; padding: 4px 8px 8px}
-.reset-modes label {display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 2px 7px; padding: 4px}
-.reset-modes small {grid-column: 2; color: var(--muted)}
+:is(.reset-modes,.branch-choices) {display: grid; border: 1px solid var(--line); border-radius: 5px; margin: 8px 0 0; padding: 4px 8px 8px}
+:is(.reset-modes,.branch-choices) label {display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline; gap: 2px 7px; padding: 4px}
+:is(.reset-modes,.branch-choices) small {grid-column: 2; color: var(--muted)}
+.branch-choices {min-width: 0; overflow-wrap: anywhere}
 .revision-preview {margin: 0; min-height: 70px; max-height: min(39dvh,300px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line)}
 .remote-list, .comparison-list {list-style: none; margin: 0; padding: 0}
 .remote-list li {display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 0}
@@ -1025,6 +1026,7 @@ const isBranchRef=ref=>/^(local|remote):/.test(ref);
 const isCurrentBranchRef=ref=>ref==='head'||(!detached()&&ref==='local:'+repo().branch);
 const favoriteActionLabel=favorite=>favorite?'Remove from Favorites':'Add to Favorites';
 const branchDirectory=(kind,source,path)=>`folder:${kind}:${source}:${path}`;
+const compareBranchNames=new Intl.Collator(undefined,{numeric:true}).compare;
 
 function renderBranchNodes(names,kind,source,depth,query,matches) {
   const {groupBranches,showOnlyFavorites,favoriteBranches}=branchTreeLayout();
@@ -1033,21 +1035,21 @@ function renderBranchNodes(names,kind,source,depth,query,matches) {
     const ref=kind==='local'?'local:'+name:remoteRef(source,name);
     const favorite=favoriteBranches.has(ref), current=isCurrentBranchRef(ref);
     if(!matches(filterLabel('branch',ref))||showOnlyFavorites&&!favorite) continue;
-    const priority=favorite?2:Number(current);
     const parts=groupBranches?name.split('/'):[name];
     const label=parts.pop();
     let nodes=root, path='';
     for(const part of parts) {
       path+=(path?'/':'')+part;
       const key=part+'/';
-      if(!nodes.has(key)) nodes.set(key,{label:part,path,children:new Map(),priority});
-      const folder=nodes.get(key);
-      folder.priority=Math.max(folder.priority,priority);
-      nodes=folder.children;
+      if(!nodes.has(key)) nodes.set(key,{label:part,path,children:new Map()});
+      nodes=nodes.get(key).children;
     }
-    nodes.set(label,{label,ref,current,priority});
+    nodes.set(label,{label,ref,current});
   }
-  const render=(nodes,level)=>[...nodes.values()].sort((a,b)=>b.priority-a.priority||a.label.localeCompare(b.label))
+  const render=(nodes,level)=>[...nodes.values()].sort((a,b)=>{
+    if(Boolean(a.children)!==Boolean(b.children)) return a.children?-1:1;
+    return compareBranchNames(a.label,b.label);
+  })
     .map(({label,ref,current,path,children})=>children?
       treeGroup(branchDirectory(kind,source,path),label,'folder',render(children,level+1),level,query,path):
       treeRow(ref,label,'branch',level,current)).join('');
@@ -1059,12 +1061,12 @@ function renderTree() {
   const {showOnlyFavorites}=branchTreeLayout();
   const match=name=>name.toLowerCase().includes(query);
   const local=renderBranchNodes(Object.keys(data.heads),'local','',1,query,match);
-  const remote=data.remotes.map(({name,url,branches})=>{
+  const remote=[...data.remotes].sort((a,b)=>compareBranchNames(a.name,b.name)).map(({name,url,branches})=>{
     const content=renderBranchNodes(Object.keys(branches),'remote',name,2,query,match);
     if((query||showOnlyFavorites)&&!content) return '';
     return treeGroup('remote-source:'+name,name,'cloud',content,1,query,url);
   }).join('');
-  const tags=Object.keys(data.tags).filter(match).map(name=>treeRow('tag:'+name,name,'tag',1)).join('');
+  const tags=Object.keys(data.tags).filter(match).sort(compareBranchNames).map(name=>treeRow('tag:'+name,name,'tag',1)).join('');
   const section=(name,glyph,content)=>(query||showOnlyFavorites)&&!content?'':treeGroup('section:'+name,name,glyph,content,undefined,query);
   const shortcuts=query?'':treeRow('all','All branches','layers')+treeRow('head','HEAD (Current Branch)','target');
   const content=section('Local','branch',local)+section('Remotes','cloud',remote)+(showOnlyFavorites?'':section('Tags','tag',tags));
@@ -2338,6 +2340,10 @@ function record(command,result,exit=0) {
 
 function publish(command,result,message) {
   record(command,result);
+  publishChanges(message);
+}
+
+function publishChanges(message) {
   rememberLogScroll();
   saveProjects();
   renderChrome();renderWorkspace();
@@ -2416,23 +2422,69 @@ function renameBranch(old,name) {
   publish('git branch -m '+gitPath(old)+' '+gitPath(name),`Renamed '${old}' to '${name}'`,`Renamed ${name}`);
 }
 
-function deleteBranch(ref) {
+function correspondingLocalBranches(remote) {
+  const branches=p().native?.snapshot.branches??Object.keys(repo().heads).map(name=>{
+    const tracking=repo().tracking[name];
+    return {name,remote:tracking?.remote,upstream:tracking?.branch};
+  });
+  const worktrees=new Map(allWorktrees().map(tree=>[tree.branch,tree]));
+  return branches.filter(branch=>
+    (branch.remote===remote.source.name&&branch.upstream===remote.name)||
+    (!branch.remote&&!branch.upstream&&branch.name===remote.name))
+    .map(({name})=>({name,worktree:worktrees.get(name)}))
+    .sort((a,b)=>compareBranchNames(a.name,b.name));
+}
+
+function openBranchDelete(ref) {
+  if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined) return;
+  const remote=remoteBranch(ref);
+  let fields=opValue('ref',ref);
+  if(remote) {
+    const candidates=correspondingLocalBranches(remote);
+    fields+=candidates.length?`<fieldset class="branch-choices"><legend>Also delete local ${candidates.length===1?'branch':'branches'}</legend>
+      ${candidates.map(({name,worktree})=>`<label><input type="checkbox" name="localBranch" value="${esc(name)}"${worktree?' disabled':''}>
+        <code>${esc(name)}</code>${worktree?`<small>${worktree.current?'Current branch':'Checked out in '+esc(worktree.path)}</small>`:''}</label>`).join('')}</fieldset>`:
+      '<p>No corresponding local branch.</p>';
+  }
+  operationDialog('branch-delete',remote?'Delete remote branch':'Delete local branch','branch',fields,'Delete',
+    `Delete '${filterLabel('branch',ref)}'?`);
+}
+
+function deleteBranch(ref,locals) {
   const data=repo(), label=filterLabel('branch',ref);
   const remote=remoteBranch(ref);
-  const command=remote?`git push ${gitPath(remote.source.name)} --delete ${gitPath(remote.name)}`:'git branch -d '+gitPath(label);
+  let message=`Deleted ${label}`;
   if(remote) {
+    record(`git push --delete ${gitPath(remote.source.name)} ${gitPath('refs/heads/'+remote.name)}`,`Deleted branch '${label}'`);
     delete remote.source.branches[remote.name];
     delete remote.source.advertised[remote.name];
     detachTracking(remote.source.name,remote.name);
+    const merged=ancestry(rowsFor(p()),headIndex()), kept=[];
+    for(const name of locals) {
+      const command='git branch -d -- '+gitPath(name);
+      if(!merged.has(data.heads[name])) {
+        record(command,`Branch '${name}' is not fully merged.`,1);
+        kept.push(name);
+        continue;
+      }
+      delete data.heads[name];
+      delete data.tracking[name];
+      replaceBranchReference('local:'+name);
+      record(command,`Deleted branch '${name}'`);
+    }
+    if(kept.length) message+=`. Kept local: ${kept.join(', ')}`;
+    else if(locals.length) message+=` and local: ${locals.join(', ')}`;
   } else {
+    const command='git branch -d -- '+gitPath(label);
     if(allWorktrees().some(tree=>tree.branch===label)) {
       gitFailure(command,`Branch '${label}' is checked out in a worktree.`);return;
     }
     delete data.heads[label];
     delete data.tracking[label];
+    record(command,`Deleted branch '${label}'`);
   }
   replaceBranchReference(ref);
-  publish(command,`Deleted branch '${label}'`,`Deleted ${label}`);
+  publishChanges(message);
 }
 
 function replaceBranchReference(old,next='all') {
@@ -4080,12 +4132,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       operationDialog(key,'Rename branch','edit',textField('Branch name','name','',value)+opValue('old',value),
         'Rename',`Rename '${value}'.`);return;
     case 'branch-push':openBranchPush(value);return;
-    case 'branch-delete-selected':case 'branch-delete': {
-      const ref=value||selectedBranchRef();
-      if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined) return;
-      operationDialog('branch-delete','Delete branch','branch',opValue('ref',ref),'Delete',
-        `Delete '${filterLabel('branch',ref)}'?`);return;
-    }
+    case 'branch-delete-selected':case 'branch-delete':openBranchDelete(value||selectedBranchRef());return;
     case 'branch-create':case 'branch-new': {
       const selected=key==='branch-create'?selectedBranchRef():'';
       const start=isBranchRef(selected)?`<label class="dialog-label">Start point<select name="start">
@@ -4380,8 +4427,18 @@ function validRemoteUrl(value) {
 }
 
 function submitOperation(form) {
-  const values=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,value.trim()]));
+  const formData=new FormData(form);
+  const values=Object.fromEntries([...formData].map(([key,value])=>[key,value.trim()]));
   const id=form.dataset.operation, error=$('operation-error');
+  if(id==='branch-delete') {
+    const ref=values.ref, remote=remoteBranch(ref);
+    const locals=formData.getAll('localBranch');
+    const available=new Set(remote&&locals.length?correspondingLocalBranches(remote).filter(branch=>!branch.worktree).map(branch=>branch.name):[]);
+    if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined||locals.some(name=>!available.has(name))) {
+      error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
+    }
+    closeDialog();deleteBranch(ref,locals);return;
+  }
   if(id==='squash-selected'||id==='drop-selected') {rewriteSelectedCommits(id,values,error);return;}
   if(id==='branch-expression') {
     const range=resolveBranchRange(values.expression,rowsFor(p()));
@@ -4441,9 +4498,6 @@ function submitOperation(form) {
     case 'branch-new':newBranch(values.name,values.start);break;
     case 'branch-rename':
       if(Object.hasOwn(repo().heads,values.old)) renameBranch(values.old,values.name);
-      break;
-    case 'branch-delete':
-      if(!isCurrentBranchRef(values.ref)&&refIndex(values.ref)!==undefined) deleteBranch(values.ref);
       break;
     case 'merge':case 'rebase':
       if(values.ref) integrate(id,filterLabel('branch',values.ref),refIndex(values.ref));

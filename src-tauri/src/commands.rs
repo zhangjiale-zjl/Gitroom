@@ -53,6 +53,8 @@ pub enum Action {
     DeleteBranch {
         branch: String,
         remote: Option<String>,
+        #[serde(default)]
+        local_branches: Vec<String>,
     },
     Fetch {
         remote: Option<String>,
@@ -183,6 +185,23 @@ fn set_path(mut args: Vec<String>, path: Option<&str>) -> Result<Invocation> {
     Ok(Invocation::new(args))
 }
 
+fn branch_deletion(reader: &Reader, branch: &str, remote: Option<&str>) -> Result<Invocation> {
+    let branch = reference(branch)?;
+    match remote {
+        Some(remote) => {
+            let remote = name(remote)?;
+            reader.git.find_remote(remote).map_err(|e| e.to_string())?;
+            Ok(Invocation::new([
+                "push",
+                "--delete",
+                remote,
+                &format!("refs/heads/{branch}"),
+            ]))
+        }
+        None => Ok(Invocation::new(["branch", "-d", "--", branch])),
+    }
+}
+
 fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invocation>> {
     let command = match action {
         Action::Stage { path: None } => Invocation::new(["add", "-A", "--", "."]),
@@ -285,13 +304,8 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
         Action::RenameBranch { old, branch } => {
             Invocation::new(["branch", "-m", "--", reference(&old)?, reference(&branch)?])
         }
-        Action::DeleteBranch { branch, remote } => {
-            let branch = reference(&branch)?;
-            if let Some(remote) = remote.as_deref() {
-                Invocation::new(["push", "--delete", name(remote)?, branch])
-            } else {
-                Invocation::new(["branch", "-d", "--", branch])
-            }
+        Action::DeleteBranch { branch, remote, .. } => {
+            branch_deletion(reader, &branch, remote.as_deref())?
         }
         Action::Fetch { remote, prune } => {
             let mut args = vec!["fetch"];
@@ -434,6 +448,81 @@ pub struct Event {
     pub exit: Option<i32>,
 }
 
+fn corresponding_local_tip(
+    reader: &Reader,
+    remote: &str,
+    branch: &str,
+    local: &str,
+) -> Result<git2::Oid> {
+    let local_ref = format!("refs/heads/{}", reference(local)?);
+    let config = reader.git.config().map_err(|e| e.to_string())?;
+    let setting = |key: &str| match config.get_string(&format!("branch.{local}.{key}")) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let source = setting("remote")?;
+    let merge = setting("merge")?;
+    let matches = match (source, merge) {
+        (Some(source), Some(merge)) => source == remote && merge == format!("refs/heads/{branch}"),
+        (None, None) => local == branch,
+        _ => false,
+    };
+    if !matches {
+        return Err(format!(
+            "Local branch '{local}' does not correspond to '{remote}/{branch}'."
+        ));
+    }
+    reader
+        .git
+        .refname_to_id(&local_ref)
+        .map_err(|e| e.to_string())
+}
+
+fn delete_remote_and_locals(
+    reader: &Reader,
+    path: &Path,
+    remote: &str,
+    branch: &str,
+    locals: &[String],
+    emit: &(impl Fn(Event) + Sync),
+) -> Result<i32> {
+    let push = branch_deletion(reader, branch, Some(remote))?;
+    let mut selected = std::collections::BTreeMap::new();
+    for local in locals {
+        selected.insert(
+            local.as_str(),
+            corresponding_local_tip(reader, remote, branch, local)?,
+        );
+    }
+    let code = execute(path, push, emit)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let mut failures = Vec::new();
+    for (local, expected) in selected {
+        // A push can take long enough for another client to update a local branch.
+        let result = corresponding_local_tip(reader, remote, branch, local).and_then(|tip| {
+            if tip != expected {
+                return Err("branch tip changed".into());
+            }
+            execute(path, branch_deletion(reader, local, None)?, emit)
+        });
+        match result {
+            Ok(0) => (),
+            Ok(code) => failures.push(format!("'{local}' (Git exit {code})")),
+            Err(error) => failures.push(format!("'{local}' ({error})")),
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "Deleted remote branch '{remote}/{branch}'. Could not delete local branches: {}.",
+            failures.join(", ")
+        ));
+    }
+    Ok(0)
+}
+
 pub fn run(
     action: Action,
     reader: &Reader,
@@ -441,15 +530,27 @@ pub fn run(
     path: &Path,
     emit: &(impl Fn(Event) + Sync),
 ) -> Result<i32> {
-    let invocations = arguments(action, reader, version)?;
-    let mut code = 0;
-    for invocation in invocations {
-        code = execute(path, invocation, emit)?;
-        if code != 0 {
-            break;
+    if let Action::DeleteBranch {
+        branch,
+        remote,
+        local_branches,
+    } = &action
+    {
+        if !local_branches.is_empty() {
+            let remote = remote
+                .as_deref()
+                .ok_or("Select a remote branch to delete corresponding local branches.")?;
+            return delete_remote_and_locals(reader, path, remote, branch, local_branches, emit);
         }
     }
-    Ok(code)
+    let invocations = arguments(action, reader, version)?;
+    for invocation in invocations {
+        let code = execute(path, invocation, emit)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    Ok(0)
 }
 
 fn execute(path: &Path, invocation: Invocation, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {

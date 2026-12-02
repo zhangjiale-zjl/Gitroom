@@ -48,6 +48,18 @@ git(repo, 'add', '.');
 git(repo, 'commit', '-m', 'Desktop fixture');
 git(repo, 'remote', 'add', 'origin', pathToFileURL(remote).href);
 git(repo, 'push', '-u', 'origin', 'main');
+const localBranches = ['zulu', 'Alpha', 'docs/alpha', 'docs/sub/z', 'docs/zulu', 'perf/test',
+  'topic/keep', 'topic/remove', 'linked-alias', 'kept-alias', 'spare-alias', 'other-upstream'];
+const remoteBranches = ['zulu', 'Alpha', 'docs/alpha', 'docs/sub/z', 'perf/test',
+  'topic/keep', 'topic/remove', 'other-upstream'];
+for (const name of localBranches) git(repo, 'branch', '--no-track', name, 'HEAD');
+git(repo, 'push', 'origin', ...remoteBranches.map(name => 'HEAD:refs/heads/' + name));
+for (const alias of ['linked-alias', 'kept-alias', 'spare-alias']) {
+  git(repo, 'branch', '--set-upstream-to=origin/topic/remove', alias);
+}
+git(repo, 'branch', '--set-upstream-to=origin/main', 'other-upstream');
+const branchChoiceWorktree = path.join(base, 'branch-choice-worktree');
+git(repo, 'worktree', 'add', branchChoiceWorktree, 'spare-alias');
 fs.writeFileSync(path.join(repo, 'engine file.txt'), changed);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn, label) {
@@ -261,6 +273,10 @@ async function run() {
     await assertChangedFiles({...stats, 'docs/notes.txt': [4, 1], 'gone.txt': [2, 2], 'before.txt': [1, 0]});
     console.log('PASS per-file and total line counts before opening diffs, grouped files and multi-commit selection');
 
+    await until(() => {
+      const saved = readPrefs();
+      return saved.logPreferences?.[saved.project]?.groupFiles === true;
+    }, 'file grouping saved before changing the test profile');
     const registered = readPrefs();
     const current = registered.project;
     assert.deepEqual(registered.open, [current]);
@@ -292,6 +308,7 @@ async function run() {
     assert.deepEqual(migrated.branchLayouts,{[current]:layouts});
     assert.equal(migrated.theme,'dark');
     console.log('PASS clean first launch, isolated browser history, legacy migration, real repository restoration and preferences');
+    await verifyBranchControls();
     await click('[data-action="tab:changes"]');
     await waitText('#workspace', '.txt');
     await until(
@@ -369,6 +386,68 @@ async function run() {
         'JSON.stringify({toast:document.querySelector("#toast")?.textContent,dialog:document.querySelector("#dialog[open]")?.innerText,console:document.querySelector("#console-output, .xterm-rows")?.innerText?.slice(-700)})',
       );
     await phaseTwo();
+    async function verifyBranchControls() {
+      await click('#branch-favorites');
+      await waitText('#tree-items', 'linked-alias');
+
+      const action = key => '[data-action=' + JSON.stringify(key) + ']';
+      const children = key => evaluate(`Array.from(document.querySelector(${JSON.stringify(action(key))})
+        .nextElementSibling.querySelectorAll(':scope > .tree-group, :scope > .branch-item > .tree-row'),
+        node => node.querySelector('.ellipsis').textContent)`);
+      assert.deepEqual(await children('section:Local'),
+        ['docs', 'perf', 'topic', 'Alpha', 'kept-alias', 'linked-alias', 'main', 'other-upstream', 'spare-alias', 'zulu']);
+      assert.deepEqual(await children('folder:local::docs'), ['sub', 'alpha', 'zulu']);
+      assert.deepEqual(await children('remote-source:origin'), ['docs', 'perf', 'topic', 'Alpha', 'main', 'other-upstream', 'zulu']);
+      assert.deepEqual(await children('folder:remote:origin:docs'), ['sub', 'alpha']);
+      await click('#branch-group');
+      assert.deepEqual(await children('section:Local'), ['Alpha', 'docs/alpha', 'docs/sub/z', 'docs/zulu',
+        'kept-alias', 'linked-alias', 'main', 'other-upstream', 'perf/test', 'spare-alias', 'topic/keep', 'topic/remove', 'zulu']);
+      await click('#branch-group');
+
+      const remoteRow = name => action('branch:remote:origin:' + name);
+      const openDelete = async name => {
+        await click(remoteRow(name));
+        await click('#branch-delete-selected');
+        await waitText('#dialog[open]', 'Delete remote branch');
+      };
+      const choices = () => evaluate(`Array.from(document.querySelectorAll('#dialog input[name=localBranch]'),
+        input => [input.value, input.checked, input.disabled])`);
+      const confirm = async name => {
+        await click('#dialog button[type=submit]');
+        await until(() => evaluate('!document.querySelector(' + JSON.stringify(remoteRow(name)) + ')'), 'remote branch removed');
+        await waitText('#log-rows', 'Desktop fixture');
+      };
+      const heads = directory => git(directory, 'for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').trim().split(/\r?\n/);
+      await openDelete('main');
+      assert.deepEqual(await choices(), [['main', false, true], ['other-upstream', false, false]]);
+      await click('#dialog input[value="other-upstream"]');
+      await click('#dialog [data-action=close-dialog]');
+      await openDelete('other-upstream');
+      assert.deepEqual(await choices(), []);
+      await waitText('#dialog', 'No corresponding local branch');
+      await click('#dialog [data-action=close-dialog]');
+      assert.ok(heads(remote).includes('other-upstream'));
+
+      await openDelete('topic/keep');
+      assert.deepEqual(await choices(), [['topic/keep', false, false]]);
+      await confirm('topic/keep');
+      assert.ok(heads(repo).includes('topic/keep') && !heads(remote).includes('topic/keep'));
+      await openDelete('topic/remove');
+      assert.deepEqual(await choices(), [
+        ['kept-alias', false, false], ['linked-alias', false, false], ['spare-alias', false, true], ['topic/remove', false, false],
+      ]);
+      await click('#dialog input[value="linked-alias"]');
+      await click('#dialog input[value="topic/remove"]');
+      await confirm('topic/remove');
+      const remaining = heads(repo);
+      assert.ok(!heads(remote).includes('topic/remove'));
+      assert.ok(!remaining.includes('topic/remove') && !remaining.includes('linked-alias'));
+      assert.ok(remaining.includes('kept-alias') && remaining.includes('spare-alias') && remaining.includes('other-upstream'));
+      git(repo, 'worktree', 'remove', '--', branchChoiceWorktree);
+      await click(action('branch:all'));
+      console.log('PASS alphabetic folder-first branch tree, remote-only and selected local deletion, worktree protection');
+    }
+
     async function phaseTwo() {
       const byAction = (key) => '[data-action=' + JSON.stringify(key) + ']';
       const act = (key) => click(byAction(key));

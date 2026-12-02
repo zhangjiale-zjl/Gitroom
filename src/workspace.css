@@ -393,9 +393,10 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .dialog-content p {color: var(--muted); margin: 6px 0; line-height: 1.5; overflow-wrap: anywhere}
 .dialog-label {display: grid; gap: 5px; margin-bottom: 8px}
 .dialog-content textarea {width: 100%; resize: vertical}
-.reset-modes {display: grid; border: 1px solid var(--line); border-radius: 5px; margin: 8px 0 0; padding: 4px 8px 8px}
-.reset-modes label {display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 2px 7px; padding: 4px}
-.reset-modes small {grid-column: 2; color: var(--muted)}
+:is(.reset-modes,.branch-choices) {display: grid; border: 1px solid var(--line); border-radius: 5px; margin: 8px 0 0; padding: 4px 8px 8px}
+:is(.reset-modes,.branch-choices) label {display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline; gap: 2px 7px; padding: 4px}
+:is(.reset-modes,.branch-choices) small {grid-column: 2; color: var(--muted)}
+.branch-choices {min-width: 0; overflow-wrap: anywhere}
 .revision-preview {margin: 0; min-height: 70px; max-height: min(39dvh,300px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line)}
 .remote-list, .comparison-list {list-style: none; margin: 0; padding: 0}
 .remote-list li {display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 0}

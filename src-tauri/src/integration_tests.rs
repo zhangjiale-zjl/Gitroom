@@ -251,6 +251,71 @@ fn native_workflow_reads_empty_repository_and_untracked_files() {
 }
 
 #[test]
+fn remote_deletion_checks_tracking_and_preserves_local_work_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("local");
+    let remote = root.path().join("origin.git");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&remote).unwrap();
+    initialize(&repo);
+    git(&remote, &["init", "--bare", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "Base"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(
+        &repo,
+        &[
+            "push",
+            "origin",
+            "HEAD:refs/heads/main",
+            "HEAD:refs/heads/topic",
+            "HEAD:refs/tags/topic",
+        ],
+    );
+    git(&repo, &["branch", "--track", "alias", "origin/topic"]);
+    git(&repo, &["branch", "--track", "unrelated", "origin/main"]);
+    git(&repo, &["switch", "--no-track", "-c", "topic"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "Local work"]);
+    git(&repo, &["switch", "main"]);
+
+    let workspace = Workspaces::default().open(repo.to_str().unwrap()).unwrap();
+    let remove = |locals: &[&str]| {
+        workspace.execute(
+            Action::DeleteBranch {
+                branch: "topic".into(),
+                remote: Some("origin".into()),
+                local_branches: locals.iter().map(|local| (*local).to_owned()).collect(),
+            },
+            &|_| {},
+        )
+    };
+    let has = |path: &Path, full_ref: &str| {
+        !git(path, &["for-each-ref", "--format=%(refname)", full_ref])
+            .trim()
+            .is_empty()
+    };
+    assert!(remove(&["unrelated"])
+        .unwrap_err()
+        .contains("does not correspond"));
+    assert!(has(&remote, "refs/heads/topic"));
+    git(&remote, &["config", "receive.denyDeletes", "true"]);
+    assert_ne!(remove(&["alias", "topic"]).unwrap(), 0);
+    assert!(has(&remote, "refs/heads/topic"));
+    assert!(has(&repo, "refs/heads/alias") && has(&repo, "refs/heads/topic"));
+
+    git(&remote, &["config", "receive.denyDeletes", "false"]);
+    let result = remove(&["alias", "topic"]).unwrap_err();
+    assert!(result.contains("Deleted remote branch 'origin/topic'"));
+    assert!(result.contains("'topic' (Git exit"));
+    assert!(!has(&remote, "refs/heads/topic"));
+    assert!(has(&remote, "refs/tags/topic"));
+    assert!(!has(&repo, "refs/heads/alias"));
+    assert!(has(&repo, "refs/heads/topic") && has(&repo, "refs/heads/unrelated"));
+}
+
+#[test]
 fn linked_worktrees_have_independent_workspace_ids() {
     let temporary = tempfile::tempdir().unwrap();
     let main = temporary.path().join("main");

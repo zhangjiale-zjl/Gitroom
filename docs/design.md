@@ -59,9 +59,9 @@ Windows 桌面版首次启动时显示仓库选择页。打开目录后生成工
 | `Branch View Settings` | 包含 `Group by directory`、`Show only favorites`、`Expand all`、`Collapse all` 和 `Manage remotes…`。分组和收藏模式与工具条同步。 |
 | `Group by Directory` / 展开折叠按钮 | 一键切换目录聚合和平铺，或展开、折叠分组与目录。分组按钮通过 `aria-pressed` 和底色指示是否启用。 |
 
-Branches 默认按 `/` 逐级聚合，例如 `Local → feat → stream-cache`。Remotes 先按远端源组织，再按同样规则显示 `origin → feat → metrics`。分组、远端源和目录初始展开，均可单击折叠。输入 `Find branch…` 只显示匹配引用及其祖先，并暂时展开对应路径。清空搜索后恢复该项目保存的折叠状态。
+Branches 默认按 `/` 逐级聚合，例如 `Local → feat → stream-cache`。Local 和每个远端的同一层都先列目录，再列分支，两类分别按名称的字母顺序排列。平铺模式按完整分支名排序。Remotes 下的远端源也按名称排序。分组、远端源和目录初始展开，均可单击折叠。输入 `Find branch…` 只显示匹配引用及其祖先，并暂时展开对应路径。清空搜索后恢复该项目保存的折叠状态。
 
-每个项目的 `favoriteBranches` 默认包含本地 `main`。收藏分支显示实心星标并在组内优先排序，包含收藏分支的目录也优先显示。悬停分支行或打开其右键菜单可执行 `Add to Favorites` 或 `Remove from Favorites`。收藏、仅显示收藏模式、分组模式和折叠状态按项目保存，切换项目和刷新时恢复。
+每个项目的 `favoriteBranches` 默认包含本地 `main`。收藏分支在其按名称排序的位置显示实心星标。悬停分支行或打开其右键菜单可执行 `Add to Favorites` 或 `Remove from Favorites`。收藏、仅显示收藏模式、分组模式和折叠状态按项目保存，切换项目和刷新时恢复。
 
 每个示例仓库维护 `repo.remotes`，每条记录包含名称、URL、远端跟踪引用和该远端发布的示例引用。默认远端为 `origin`。可从 Branch View Settings 或 Remotes 右键菜单打开 `Manage remotes…`。管理窗口显示名称和 URL，每条可 Edit 或 Remove，底部提供 Add remote…、Fetch all 和 Prune。
 
@@ -139,7 +139,9 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 
 从所选分支新建时，以该引用指向的提交为起点并切换到新分支。Compare with 按提交可达性显示两个分支各自独有的提交。Show Diff with Working Tree 显示分支差异涉及的文件和工作区已暂存、未暂存文件，可进入 Changes 查看工作区 Diff。
 
-应用 Rebase 前要求工作区干净。Checkout and Rebase 以切换前的 HEAD 为目标，变基所需的干净工作区检查在切换前执行。Rename… 校验名称、重名和目录冲突，更新 Log 引用与 Worktrees 分支。重命名 HEAD 同时更新分支胶囊和状态栏。Delete 需要确认，本地与远端分支删除分别回显 `git branch -d <branch>` 和 `git push <remote> --delete <branch>`。
+应用 Rebase 前要求工作区干净。Checkout and Rebase 以切换前的 HEAD 为目标，变基所需的干净工作区检查在切换前执行。Rename… 校验名称、重名和目录冲突，更新 Log 引用与 Worktrees 分支。重命名 HEAD 同时更新分支胶囊和状态栏。
+
+删除远端分支时，确认框列出以该远端分支为上游的本地分支，以及同名且未设置上游的本地分支。每个选项默认不勾选，可逐个选择。已在工作树中检出的分支显示占用信息并禁用。确认后先执行 `git push --delete <remote> refs/heads/<branch>`，成功后对仍符合条件的选中分支执行 `git branch -d -- <local>`。Git 拒绝本地删除时，窗口提示哪些分支需要处理，Console 记录每条命令的结果。单独删除本地分支也使用 `git branch -d -- <local>`。
 
 非 HEAD 分支的 `Update` 按上游快进该分支，成功时清零 Behind，Console 记录 `git fetch origin <branch>:<branch>`（不同名上游使用对应的源与目标）。`Push…` 的确认窗预填所选分支名，确认后以该分支为源推送，成功时清零 Ahead，Console 记录 `git push origin <branch>`。两项操作都保持当前 Checkout。相应操作无法快进时，Console 记录失败，分支指针保留原值。
 
