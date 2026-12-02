@@ -12,6 +12,8 @@ mod repository;
 #[cfg(feature = "desktop")]
 mod terminal;
 mod tools;
+#[cfg(any(feature = "desktop", test))]
+mod window_close;
 #[cfg(test)]
 mod workflow_tests;
 mod workspaces;

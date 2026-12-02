@@ -6,6 +6,8 @@
 
 双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
 
+首次点击主窗口右上角的 **×** 时，选择 **Run in background** 可将窗口收进系统托盘，选择 **Quit Gitroom** 可退出应用。Gitroom 会记住选择。单击托盘图标可以恢复原窗口，右键菜单提供 **Ask on next close** 和 **Quit Gitroom**。
+
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
 ## 桌面版工作流
@@ -34,6 +36,6 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 npm run tauri build -- --no-bundle
 ```
 
-Windows 发布程序的端到端验收使用真实 WebView2 窗口、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
+Windows 发布程序的端到端验收使用真实 WebView2 窗口、系统托盘、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

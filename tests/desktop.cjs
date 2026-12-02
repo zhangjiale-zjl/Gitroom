@@ -749,6 +749,12 @@ async function run() {
     }
 
     assert.deepEqual(exceptions, []);
+    if (process.platform === 'win32') {
+      execFileSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', path.join(__dirname, 'window-close.ps1'),
+        '-Executable', exe, '-TestDirectory', path.join(base, 'close-window'),
+      ], {windowsHide: true, stdio: 'inherit', timeout: 120000});
+    }
     passed = true;
     console.log(
       'PASS WebView2: open repository, Log, partial hunk staging and commit, local remote push/fetch/pull, Console output, filesystem refresh, bidirectional file boundary traversal, persisted registry.',

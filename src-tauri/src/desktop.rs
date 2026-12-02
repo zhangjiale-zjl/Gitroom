@@ -231,18 +231,19 @@ async fn workspace_tool(app: AppHandle, id: String, request: crate::tools::Tool)
     blocking(move || app.state::<Desktop>().repos.get(&id)?.tool(request)).await
 }
 
-fn preference_path(app: &AppHandle) -> Result<PathBuf> {
+pub(super) fn data_directory(app: &AppHandle) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("GITROOM_DATA_DIR") {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err("GITROOM_DATA_DIR must be an absolute directory.".into());
         }
-        return Ok(path.join("workspaces.json"));
+        return Ok(path);
     }
-    app.path()
-        .app_data_dir()
-        .map(|path| path.join("workspaces.json"))
-        .map_err(|err| err.to_string())
+    app.path().app_data_dir().map_err(|err| err.to_string())
+}
+
+fn preference_path(app: &AppHandle) -> Result<PathBuf> {
+    Ok(data_directory(app)?.join("workspaces.json"))
 }
 
 #[tauri::command]
@@ -294,6 +295,7 @@ pub fn run() {
         .manage(Desktop::default())
         .manage(crate::terminal::Sessions::default())
         .plugin(tauri_plugin_dialog::init())
+        .setup(crate::window_close::native::setup)
         .invoke_handler(tauri::generate_handler![
             open_repository,
             repository_status,
