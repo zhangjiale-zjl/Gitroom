@@ -1,17 +1,102 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { native } from './native';
+import { openInSession, restoreDesktopSession, type DesktopSession } from './desktop-session';
+import { applyThemeMode, systemColorScheme } from './theme';
 import workspace from './workspace.html?raw';
 import './workspace.css';
 
-function Workspace() {
+function Workspace({ session }: { session?: DesktopSession }) {
   const [failure, setFailure] = useState('');
   useEffect(() => {
     void import('./workspace.js')
-      .then(({ initializeWorkspace }) => initializeWorkspace())
+      .then(({ initializeWorkspace }) => initializeWorkspace(session))
       .catch((error: unknown) => setFailure(String(error)));
-  }, []);
+  }, [session]);
   if (failure) return <main role="alert">Gitroom could not open. {failure}</main>;
   return <div className="desktop-root" dangerouslySetInnerHTML={{ __html: workspace }} />;
 }
 
-createRoot(document.getElementById('root')!).render(<Workspace />);
+function RepositoryLauncher({ session, onOpen }: {
+  session: DesktopSession;
+  onOpen: (next: DesktopSession) => void;
+}) {
+  const [byPath, setByPath] = useState(false);
+  const [path, setPath] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const opening = useRef(false);
+  const recent = session.age.flatMap(id => session.nativeProjects.filter(project => project.id === id));
+
+  useEffect(() => {
+    const apply = () => applyThemeMode(session.theme);
+    apply();
+    systemColorScheme.addEventListener('change', apply);
+    return () => systemColorScheme.removeEventListener('change', apply);
+  }, [session.theme]);
+
+  async function openRepository(input?: string) {
+    if (opening.current) return;
+    opening.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const directory = input ?? await native.chooseFolder();
+      if (!directory) return;
+      const next = openInSession(session, await native.open(directory));
+      await native.save(next);
+      onOpen(next);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      opening.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <main className="repository-launcher" aria-labelledby="launcher-title">
+    <section>
+      <h1 id="launcher-title">Open a Git repository</h1>
+      <div className="button-group">
+        <button className="btn primary" disabled={busy} onClick={() => void openRepository()}>Choose directory…</button>
+        <button className="btn" disabled={busy} aria-expanded={byPath}
+          onClick={() => { setByPath(!byPath); setError(''); }}>Open by path…</button>
+      </div>
+      {byPath && <form onSubmit={event => { event.preventDefault(); void openRepository(path.trim()); }}>
+        <label className="dialog-label">Repository path
+          <input autoFocus required value={path} onChange={event => setPath(event.target.value)} />
+        </label>
+        <button className="btn primary" disabled={busy || !path.trim()} type="submit">Open repository</button>
+      </form>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {recent.length > 0 && <section className="launcher-recent" aria-label="Recent projects">
+        <h2>Recent projects</h2>
+        {recent.map(project => <button className="pop-item project-option" disabled={busy}
+          key={project.id} onClick={() => void openRepository(project.path)}>
+          <span className="project-text"><b>{project.name}</b><small>{project.path}</small></span>
+        </button>)}
+      </section>}
+    </section>
+  </main>;
+}
+
+function Desktop() {
+  const [session, setSession] = useState<DesktopSession>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    async function restore() {
+      const saved = await native.load();
+      const next = restoreDesktopSession(saved);
+      if (saved && JSON.stringify(saved) !== JSON.stringify(next)) await native.save(next);
+      setSession(next);
+    }
+    void restore().catch(cause => setError(String(cause)));
+  }, []);
+  if (error) return <main role="alert">Could not load project history. {error}</main>;
+  if (!session) return null;
+  return session.project
+    ? <Workspace session={session} />
+    : <RepositoryLauncher session={session} onOpen={setSession} />;
+}
+
+createRoot(document.getElementById('root')!).render(native.active ? <Desktop /> : <Workspace />);

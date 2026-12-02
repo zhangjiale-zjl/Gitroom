@@ -1,4 +1,5 @@
 import { native } from './native';
+import { applyThemeMode, systemColorScheme } from './theme';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
 
@@ -60,7 +61,7 @@ const btn = (id, glyph, label, extra = '', end = '') => `<button type="button" c
 const empty = (glyph, text) => `<div class="empty">${icon(glyph)}<strong>${esc(text)}</strong></div>`;
 
 
-const projects = [
+const projects = native.active ? [] : [
   {id:'relay',name:'relay-engine',path:'D:\\workspaces\\relay-engine',branch:'feat/stream-cache',topic:'fix/retry-budget',a:3,b:1,changes:4,stashes:2,icon:'git'},
   {id:'orbit',name:'orbit-dashboard',path:'D:\\workspaces\\orbit-dashboard',branch:'feat/audit-view',topic:'fix/filter-state',a:1,b:0,changes:2,stashes:1,icon:'layout'},
   {id:'fjord',name:'fjord-cli',path:'D:\\workspaces\\tools\\fjord-cli',branch:'main',topic:'fix/ssh-timeout',a:0,b:2,changes:0,stashes:0,icon:'console'}
@@ -175,7 +176,6 @@ const themeModes = {
   light:{label:'Light',glyph:'sun'},
   dark:{label:'Dark',glyph:'moon'}
 };
-const systemColorScheme = window.matchMedia('(prefers-color-scheme: dark)');
 
 function newProjectView() {
   return {
@@ -193,7 +193,7 @@ function newProjectView() {
   };
 }
 
-const state = {...newProjectView(), project:'relay', openProjects:projects.map(project=>project.id),
+const state = {...newProjectView(), project:projects[0]?.id??null, openProjects:projects.map(project=>project.id),
   age:projects.map(project=>project.id), pin:new Set(), consoleOpen:false, theme:'system'};
 const projectViewKeys = Object.keys(newProjectView());
 const p = () => projects.find(project=>project.id===state.project);
@@ -353,23 +353,17 @@ function logPreferences(project=state.project) {
   return projectLogPreferences.get(project);
 }
 
-function applyTheme() {
-  const mode=state.theme;
-  const effective=mode==='system'?(systemColorScheme.matches?'dark':'light'):mode;
-  document.documentElement.dataset.theme=effective;
-  document.documentElement.dataset.themeMode=mode;
-  document.querySelector('meta[name="color-scheme"]').content=effective;
-}
-
 function loadProjects(saved) {
   try {
-    saved??=JSON.parse(localStorage.getItem(historyKey));
+    if(!native.active) saved=JSON.parse(localStorage.getItem(historyKey));
     if(!saved) return;
     if(typeof saved.theme==='string'&&Object.hasOwn(themeModes,saved.theme)) state.theme=saved.theme;
-    const custom=(saved.custom||[]).filter(item=>typeof item.name==='string'&&typeof item.path==='string'&&/^custom-\d+$/.test(item.id));
-    projects.push(...custom.map(({id,name,path})=>customProject(id,name,path)));
-    const registered=(saved.nativeProjects||[]).filter(item=>native.active&&typeof item.path==='string'&&typeof item.name==='string'&&/^git-[a-f0-9]{16}$/.test(item.id));
-    projects.push(...registered.map(nativeProject));
+    if(native.active) {
+      projects.push(...saved.nativeProjects.map(nativeProject));
+    } else {
+      const custom=(saved.custom||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.path==='string'&&/^custom-\d+$/.test(item.id));
+      projects.push(...custom.map(({id,name,path})=>customProject(id,name,path)));
+    }
     const known=new Set(projects.map(project=>project.id));
     for(const project of projects) {
       const {id}=project;
@@ -404,18 +398,22 @@ function loadProjects(saved) {
 
 function saveProjects() {
   try {
-    const custom=projects.filter(item=>item.custom).map(({id,name,path})=>({id,name,path}));
     const preferences={
-      custom,nativeProjects:projects.filter(project=>project.native).map(({id,name,path})=>({id,name,path})),project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:state.theme,
-      repositories:Object.fromEntries(projects.filter(project=>!project.native).map(project=>[project.id,project.repo])),
+      project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:state.theme,
       columnLayouts:Object.fromEntries(projectColumnLayouts),paneLayouts:Object.fromEntries(projectPaneLayouts),
       logPreferences:Object.fromEntries(projectLogPreferences),
       branchLayouts:Object.fromEntries([...projectBranchLayouts].map(([id,layout])=>[id,{
         ...layout,collapsed:[...layout.collapsed],favoriteBranches:[...layout.favoriteBranches]
       }]))
     };
-    if(native.active) scheduleNativeSave(preferences);
-    localStorage.setItem(historyKey,JSON.stringify(preferences));
+    if(native.active) {
+      preferences.nativeProjects=projects.map(({id,name,path})=>({id,name,path}));
+      scheduleNativeSave(preferences);
+    } else {
+      preferences.custom=projects.filter(item=>item.custom).map(({id,name,path})=>({id,name,path}));
+      preferences.repositories=Object.fromEntries(projects.map(project=>[project.id,project.repo]));
+      localStorage.setItem(historyKey,JSON.stringify(preferences));
+    }
   } catch { /* The session continues when storage is unavailable. */ }
 }
 
@@ -3768,7 +3766,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'load-log-page':void loadNativePage();return;
     case 'theme':
       if(!Object.hasOwn(themeModes,value)) return;
-      state.theme=value;applyTheme();renderThemeButton();saveProjects();return;
+      state.theme=value;applyThemeMode(state.theme);renderThemeButton();saveProjects();return;
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
     case 'close-project':closeProject(value);return;
@@ -4725,8 +4723,7 @@ function nativeStash(operation,entry,name) {
 
 function scheduleNativeSave(preferences) {
   clearTimeout(nativeSaveTimer);
-  const {repositories,...comparable}=preferences;
-  nativeSaveTimer=setTimeout(()=>{void native.save(comparable).catch(error=>toast(String(error)));},175);
+  nativeSaveTimer=setTimeout(()=>{void native.save(preferences).catch(error=>toast(String(error)));},175);
 }
 
 async function registerNative(project) {
@@ -4741,17 +4738,13 @@ async function registerNative(project) {
   }
 }
 
-export async function initializeWorkspace() {
-  let preferences;
-  if(native.active) {
-    try { preferences=await native.load(); } catch { /* Browser storage is a recovery copy. */ }
-  }
+export async function initializeWorkspace(preferences) {
   loadProjects(preferences);
-  applyTheme();
+  applyThemeMode(state.theme);
   systemColorScheme.addEventListener('change',()=>{
-    if(state.theme==='system') applyTheme();
+    if(state.theme==='system') applyThemeMode(state.theme);
   });
-  for(const project of projects) project.repo??=sampleRepository(project);
+  if(!native.active) for(const project of projects) project.repo??=sampleRepository(project);
   renderChrome();
   renderWorkspace();
   if(native.active) {

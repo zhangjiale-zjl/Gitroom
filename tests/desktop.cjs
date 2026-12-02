@@ -7,7 +7,8 @@ const net = require('node:net');
 
 const exe = path.resolve(process.argv[2] || 'Gitroom.exe');
 const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gitroom-acceptance-'));
-const repo = path.join(base, 'local repository');
+// A real repository may legitimately share a name with a browser demo.
+const repo = path.join(base, 'relay-engine');
 const remote = path.join(base, 'local remote.git');
 const appData = path.join(base, 'appdata');
 fs.mkdirSync(repo, { recursive: true });
@@ -159,13 +160,91 @@ async function run() {
           ),
         text,
       );
-    await waitText('#status', 'Sample mode');
-    await click('.brand');
-    await click('[data-action="path"]');
-    await evaluate('document.querySelector("#dialog [name=path]").value=' + JSON.stringify(repo));
-    await click('#dialog button[type=submit]');
+    const prefs = path.join(appData, 'workspaces.json');
+    const demoIds = ['relay', 'orbit', 'fjord'];
+    const readPrefs = () => JSON.parse(fs.readFileSync(prefs, 'utf8')).state;
+    const writePrefs = (state) => fs.writeFileSync(prefs, JSON.stringify({version: 1, state}));
+    const legacy = {
+      project: 'relay', open: demoIds, age: demoIds, pin: ['orbit'], theme: 'dark',
+      custom: [{ id: 'custom-3', name: 'Sample registration', path: 'D:\\preview' }],
+      nativeProjects: [], repositories: {relay: {}}, columnLayouts: {relay: {}},
+    };
+    async function reload() {
+      const before = await evaluate('performance.timeOrigin');
+      await call('Page.reload');
+      await until(() => evaluate('performance.timeOrigin !== ' + before).catch(() => false), 'page reloaded');
+    }
+    async function checkLauncher() {
+      await waitText('#launcher-title', 'Open a Git repository');
+      assert.equal(await evaluate('document.querySelectorAll(".project-tab,.project-option,.commit-row").length'), 0);
+      assert.doesNotMatch(await evaluate('document.body.innerText'), /relay-engine|orbit-dashboard|fjord-cli|Sample registration/);
+    }
+    await checkLauncher();
+
+    // Even a WebView profile containing previously registered paths must not seed a new native profile.
+    const browserOnly = {...legacy, project:'git-0000000000000001', nativeProjects:[
+      {id:'git-0000000000000001', name:'Browser cache', path:repo},
+    ]};
+    await evaluate('localStorage.setItem("gitroom-prototype:projects",' + JSON.stringify(JSON.stringify(browserOnly)) + ')');
+    await reload();
+    await checkLauncher();
+    assert.equal(fs.existsSync(prefs), false);
+
+    writePrefs(legacy);
+    await reload();
+    await checkLauncher();
+    await until(() => evaluate('document.documentElement.dataset.theme === "dark"'), 'preserved launcher theme');
+    assert.deepEqual(readPrefs().open, []);
+    assert.deepEqual(readPrefs().age, []);
+    assert.deepEqual(readPrefs().pin, []);
+    assert.equal(readPrefs().project, null);
+    assert.ok(!('custom' in readPrefs()) && !('repositories' in readPrefs()));
+
+    await click('.repository-launcher [aria-expanded]');
+    const pathInput = '.repository-launcher input';
+    async function enterPath(directory) {
+      await evaluate('document.querySelector(' + JSON.stringify(pathInput) + ').select()');
+      await call('Input.insertText', {text:directory});
+      await click('.repository-launcher button[type=submit]');
+    }
+    await enterPath(path.join(base, 'does-not-exist'));
+    await until(() => evaluate('Boolean(document.querySelector(".repository-launcher [role=alert]")?.textContent)'), 'invalid path feedback');
+    assert.deepEqual(readPrefs().nativeProjects, []);
+    await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+
+    const registered = readPrefs();
+    const current = registered.project;
+    assert.deepEqual(registered.open, [current]);
+    assert.deepEqual(registered.nativeProjects.map(item => item.path), [repo]);
+    writePrefs({...registered, project:'relay', open:demoIds, age:['relay',current]});
+    await reload();
+    await waitText('.launcher-recent', repo);
+    assert.equal(await evaluate('document.querySelectorAll(".launcher-recent button").length'), 1);
+    assert.equal(readPrefs().project,null);
+    await click('.launcher-recent button');
+    await waitText('#log-rows', 'Desktop fixture');
+
+    const layouts = {showOnlyFavorites: true, favoriteBranches: ['local:main']};
+    writePrefs({...registered, project:'fjord', open:['orbit',current,'custom-3'],
+      age:['fjord',current], pin:['relay',current], custom:legacy.custom,
+      branchLayouts:{orbit: {}, [current]: layouts},
+    });
+    await reload();
+    await waitText('#log-rows', 'Desktop fixture');
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".project-tab"), tab=>tab.dataset.tabId)'), [current]);
+    await click('#project-add');
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#project-options .project-option"), item=>item.dataset.action)'), ['project:'+current]);
+    await click('#project-add');
+    const migrated=readPrefs();
+    assert.equal(migrated.project,current);
+    assert.deepEqual(migrated.open,[current]);
+    assert.deepEqual(migrated.age,[current]);
+    assert.deepEqual(migrated.pin,[current]);
+    assert.deepEqual(migrated.branchLayouts,{[current]:layouts});
+    assert.equal(migrated.theme,'dark');
+    console.log('PASS clean first launch, isolated browser history, legacy migration, real repository restoration and preferences');
     await click('[data-action="tab:changes"]');
     await waitText('#workspace', '.txt');
     await until(
@@ -233,15 +312,14 @@ async function run() {
     );
     assert.equal(fs.readFileSync(path.join(repo, 'incoming.txt'), 'utf8').trim(), 'remote update');
     assert.match(git(repo, 'diff'), /updated second hunk/);
-    const prefs = path.join(appData, 'workspaces.json');
     await until(() => fs.existsSync(prefs), 'native preferences');
     assert.equal(
       JSON.parse(fs.readFileSync(prefs, 'utf8')).state.nativeProjects[0].name,
-      'local repository',
+      path.basename(repo),
     );
     diagnostics = () =>
       evaluate(
-        'JSON.stringify({toast:document.querySelector("#toast")?.textContent,dialog:document.querySelector("#dialog")?.innerText,console:document.querySelector("#console-output")?.innerText?.slice(-700)})',
+        'JSON.stringify({toast:document.querySelector("#toast")?.textContent,dialog:document.querySelector("#dialog[open]")?.innerText,console:document.querySelector("#console-output, .xterm-rows")?.innerText?.slice(-700)})',
       );
     await phaseTwo();
     async function phaseTwo() {
@@ -385,7 +463,7 @@ async function run() {
       );
       await act('module-update:deps/mod');
       await until(() => fs.existsSync(path.join(repo, 'deps/mod/module.txt')), 'submodule initialized');
-      await waitText('#dialog', git(module, 'rev-parse', 'HEAD').trim());
+      await waitText('#dialog', 'Worktree ' + git(module, 'rev-parse', 'HEAD').trim());
       await close();
       console.log('PASS submodule discovery, sync and initialization');
 
@@ -512,7 +590,7 @@ async function run() {
       if (!(await evaluate('!!document.querySelector("[data-action=terminal-new]")')))
         await click('#view-tools [data-action="console-toggle"]');
       await act('terminal-new');
-      await exists('.xterm-helper-textarea');
+      await waitText('.interactive-terminal .xterm-rows', '>');
       await evaluate('document.querySelector(".xterm-helper-textarea").focus()');
       await call('Input.insertText', {
         text: "Set-Content -LiteralPath 'terminal-proof.txt' -Value 'ConPTY verified'",

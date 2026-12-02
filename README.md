@@ -4,7 +4,7 @@
 
 ## 打开仓库
 
-双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。在 Gitroom 品牌菜单选择 **Open project directory…** 或 **Open project by path…**。打开真实仓库时，状态栏显示 **Local repository**。项目加号可搜索最近打开的工作区。内置示例以 **Sample mode** 标记。
+双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
 
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 

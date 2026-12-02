@@ -4,6 +4,8 @@
 
 Gitroom 是面向 Windows 的轻量 Git 工作台。直接在浏览器打开 [Gitroom.html](../Gitroom.html) 即可体验。界面、代码和数据全部内嵌在单个 HTML 文件中，启动无需安装依赖或运行服务。
 
+Windows 桌面版首次启动时显示仓库选择页。打开目录后生成工作区 ID，项目标签、最近项目、收藏和布局保存在用户应用数据目录的 `workspaces.json` 中。再次启动时恢复已打开的真实仓库，也可从选择页重新打开仅保存在历史记录中的项目。
+
 浏览器原型在 `Sample mode` 中提供 `relay-engine`、`orbit-dashboard`、`fjord-cli` 三个示例仓库。目录选择和路径输入可登记新项目，仓库操作、命令回显和远端计数更新都作用于示例数据。项目历史、打开的项目、仓库状态、分支树布局与收藏、面板尺寸、Log 列布局、搜索历史、Changed files 分组和主题偏好保存在浏览器 `localStorage` 中。实际仓库读写、远端通信和 Git Hooks 由桌面版负责。
 
 ## 界面和交互
