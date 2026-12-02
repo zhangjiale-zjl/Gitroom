@@ -472,13 +472,25 @@ impl Reader {
     pub fn revision_files(&self, revision: &str) -> Result<Vec<File>> {
         let diff = self.revision_diff(revision, None)?;
         (0..diff.deltas().len())
-            .map(|index| entry(&diff, index).map(|entry| entry.item))
+            .map(|index| file_patch(&diff, index).map(|(item, _)| item))
             .collect()
     }
 
     pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {
         let diff = match side {
-            "revision" => self.revision_diff(revision.ok_or("Missing revision")?, Some(path))?,
+            "revision" => {
+                let revision = revision.ok_or("Missing revision")?;
+                let filtered = self.revision_diff(revision, Some(path))?;
+                // A destination-only pathspec presents renames as additions.
+                if filtered
+                    .get_delta(0)
+                    .is_some_and(|delta| delta.status() == Delta::Added)
+                {
+                    self.revision_diff(revision, None)?
+                } else {
+                    filtered
+                }
+            }
             "index" | "working" => self.local_diff(side, path)?,
             _ => return Err("Unsupported Diff view.".into()),
         };
@@ -570,7 +582,7 @@ fn diff_options(path: Option<&str>) -> DiffOptions {
     options
 }
 
-fn entry(diff: &Diff<'_>, index: usize) -> Result<Entry> {
+fn file_patch<'repo>(diff: &Diff<'repo>, index: usize) -> Result<(File, Option<Patch<'repo>>)> {
     let delta = diff.get_delta(index).ok_or("Diff file disappeared.")?;
     let path = delta
         .new_file()
@@ -584,11 +596,24 @@ fn entry(diff: &Diff<'_>, index: usize) -> Result<Entry> {
         Delta::Conflicted => 'U',
         _ => 'M',
     };
+    let patch = Patch::from_diff(diff, index).map_err(error)?;
+    let (_, added, removed) = match &patch {
+        Some(patch) => patch.line_stats().map_err(error)?,
+        None => (0, 0, 0),
+    };
+    let item = (
+        kind,
+        path.to_string_lossy().replace('\\', "/"),
+        added,
+        removed,
+    );
+    Ok((item, patch))
+}
+
+fn entry(diff: &Diff<'_>, index: usize) -> Result<Entry> {
+    let (item, patch) = file_patch(diff, index)?;
     let mut hunks = Vec::new();
-    let mut totals = (0, 0);
-    if let Some(mut patch) = Patch::from_diff(diff, index).map_err(error)? {
-        let (_, added, removed) = patch.line_stats().map_err(error)?;
-        totals = (added, removed);
+    if let Some(mut patch) = patch {
         let output = patch.to_buf().map_err(error)?;
         let bytes: &[u8] = output.as_ref();
         let mut offsets = Vec::new();
@@ -634,13 +659,5 @@ fn entry(diff: &Diff<'_>, index: usize) -> Result<Entry> {
             });
         }
     }
-    Ok(Entry {
-        item: (
-            kind,
-            path.to_string_lossy().replace('\\', "/"),
-            totals.0,
-            totals.1,
-        ),
-        hunks,
-    })
+    Ok(Entry { item, hunks })
 }

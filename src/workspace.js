@@ -1156,6 +1156,8 @@ function fileRow(entry, selected=false, depth=0) {
 }
 
 function lineTotals(entry) {
+  if(entry.revision) return [entry.item[2],entry.item[3]];
+  if(entry.totals) return entry.totals;
   const lines=entry.hunks.flatMap(hunk=>hunk.lines);
   return [lines.filter(line=>line[2]==='+').length,lines.filter(line=>line[2]==='-').length];
 }
@@ -1350,13 +1352,15 @@ function renderCommitFiles(files,selected) {
 }
 
 function renderInspector() {
-  if(p().native) ensureNativeFiles(selectedCommits().map(row=>row.oid));
   const inspector=$('inspector-content');
   const selection=selectedCommits();
+  const model=p().native;
+  if(model) ensureNativeFiles(selection.map(row=>row.oid));
   const title=`<div class="pane-title">${icon('commit','sm')}<strong id="commit-details-title">Commit details</strong></div>`;
   if(!selection.length||!visibleRows().length) {inspector.innerHTML=title+empty('commit','Select a commit');return;}
   const row=commit(), parent=rowsFor(p())[row.parents[0]];
-  const files=diffEntries(), selected=selectedEntry(files)?.item[1];
+  const loading=model&&selection.some(row=>!model.files.has(row.oid));
+  const files=loading?[]:selectedCommitEntries(selection), selected=selectedEntry(files)?.item[1];
   const totals=files.reduce(([a,b],entry)=>{
     const [added,removed]=lineTotals(entry);
     return [a+added,b+removed];
@@ -1371,10 +1375,10 @@ function renderInspector() {
     <div class="hash-line"><code>${row.hash}</code>${iconBtn('copy','copy','Copy commit hash')}
       ${parent?`<span class="spacer"></span><span>Parent</span><button type="button" data-action="commit:${parent.hash}" title="Go to parent"><code>${parent.hash}</code></button>`:''}</div>`;
   inspector.innerHTML=`<section class="pane" aria-labelledby="commit-files-title">
-      <div class="subhead"><strong id="commit-files-title">Changed files</strong><span class="badge">${files.length}</span><span class="spacer"></span>${counts(...totals)}
+      <div class="subhead"><strong id="commit-files-title">Changed files</strong>${loading?'':`<span class="badge">${files.length}</span>`}<span class="spacer"></span>${loading?'':counts(...totals)}
         <button type="button" class="icon-btn" title="Group by directory" aria-label="Group by directory"
           aria-pressed="${logPreferences().groupFiles}" data-action="file-group">${icon('folder','sm')}</button></div>
-      <div class="files commit-files" id="commit-files">${renderCommitFiles(files,selected)}</div>
+      <div class="files commit-files" id="commit-files" aria-busy="${Boolean(loading)}">${loading?'<div class="empty" role="status">Loading changed files…</div>':renderCommitFiles(files,selected)}</div>
     </section>${paneSplitter('files')}
     <section class="pane commit-details-pane" aria-labelledby="commit-details-title">${title}<div class="commit-detail">${detail}</div></section>`;
   applyPaneLayout();
@@ -2412,16 +2416,23 @@ const reverseEntries=entries=>entries.map(({item:[status,path],hunks})=>({
 
 function combineChanges(entries, keepRepeated=false) {
   const changes=new Map();
-  for(const {item,hunks} of entries) {
+  for(const {item,hunks,revision} of entries) {
     const [status,path]=item;
     const change=changes.get(path)||{item:[status,path],hunks:[]};
     if(status==='D') change.item[0]='D';
     else if(change.item[0]==='D') change.item[0]='M';
+    if(keepRepeated&&revision) {
+      const totals=change.totals??=[0,0];
+      totals[0]+=item[2];
+      totals[1]+=item[3];
+    }
     for(const hunk of hunks) {
-      const lines=JSON.stringify(hunk.lines), staged=Boolean(hunk.staged);
-      if(keepRepeated||!change.hunks.some(other=>other.staged===staged&&JSON.stringify(other.lines)===lines)) {
-        change.hunks.push({lines:hunk.lines,staged});
+      const staged=Boolean(hunk.staged);
+      if(!keepRepeated) {
+        const lines=JSON.stringify(hunk.lines);
+        if(change.hunks.some(other=>other.staged===staged&&JSON.stringify(other.lines)===lines)) continue;
       }
+      change.hunks.push({lines:hunk.lines,staged});
     }
     changes.set(path,change);
   }
@@ -4538,10 +4549,15 @@ async function loadNativePage() {
   } finally {model.fetching=false;}
 }
 
-function setLimited(map,key,value,limit) {
+function setLimited(map,key,value,limit,keep) {
   map.delete(key);
   map.set(key,value);
-  if(map.size>limit) map.delete(map.keys().next().value);
+  const capacity=Math.max(limit,keep?.size||0);
+  if(map.size<=capacity) return;
+  for(const candidate of map.keys()) {
+    if(!keep?.has(candidate)) map.delete(candidate);
+    if(map.size<=capacity) break;
+  }
 }
 
 async function ensureNativePath(path) {
@@ -4569,12 +4585,13 @@ async function ensureNativePath(path) {
 function ensureNativeFiles(revisions) {
   const project=p(), model=project.native;
   if(!model||!model.snapshot.version) return;
+  model.visibleFileRevisions=new Set(revisions);
+  const version=model.snapshot.version;
   for(const revision of revisions) {
-    const pendingKey='files:'+revision;
+    const pendingKey='files:'+version+':'+revision;
     if(model.files.has(revision)||model.pending.has(pendingKey)) continue;
-    const version=model.snapshot.version;
     const pending=native.files(project.id,version,revision).then(files=>{
-      setLimited(model.files,revision,files,nativeFileLimit);
+      setLimited(model.files,revision,files,nativeFileLimit,model.visibleFileRevisions);
       rebuildNative(project);
       if(p()!==project) return;
       if(state.tab==='log') {renderInspector();renderDiff();}

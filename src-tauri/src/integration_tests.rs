@@ -183,6 +183,47 @@ fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
 }
 
 #[test]
+fn renamed_file_summary_and_diff_count_only_edited_lines() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    initialize(path);
+    let original = (1..=20)
+        .map(|i| format!("original line {i}\n"))
+        .collect::<String>();
+    fs::write(path.join("old.txt"), &original).unwrap();
+    git(path, &["add", "old.txt"]);
+    git(path, &["commit", "-m", "Original file"]);
+    git(path, &["mv", "old.txt", "new.txt"]);
+    fs::write(
+        path.join("new.txt"),
+        original.replace("line 8\n", "line eight\n"),
+    )
+    .unwrap();
+    git(path, &["commit", "-am", "Rename and edit"]);
+
+    let revision = git(path, &["rev-parse", "HEAD"]);
+    let reader = Reader::open(path).unwrap();
+    let files = reader.revision_files(revision.trim()).unwrap();
+    assert_eq!(files, vec![('R', "new.txt".into(), 1, 1)]);
+    let patch = reader
+        .diff("revision", Some(revision.trim()), "new.txt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(patch.item, files[0]);
+    let edits: Vec<_> = patch
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| matches!(line.2, '+' | '-'))
+        .map(|line| (line.2, line.3.as_str()))
+        .collect();
+    assert_eq!(
+        edits,
+        vec![('-', "original line 8"), ('+', "original line eight")]
+    );
+}
+
+#[test]
 fn native_workflow_reads_empty_repository_and_untracked_files() {
     let root = tempfile::tempdir().unwrap();
     initialize(root.path());

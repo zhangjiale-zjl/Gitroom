@@ -32,6 +32,17 @@ const original = Array.from({ length: 44 }, (_, i) => 'line ' + (i + 1)).join('\
 const changed = original
   .replace('line 4\n', 'updated first hunk\n')
   .replace('line 35\n', 'updated second hunk\n');
+fs.mkdirSync(path.join(repo, 'docs'));
+fs.writeFileSync(path.join(repo, 'docs/notes.txt'), 'old note\nanchor\n');
+fs.writeFileSync(path.join(repo, 'gone.txt'), 'obsolete\nremoved\n');
+fs.writeFileSync(path.join(repo, 'before.txt'), 'renamed without edits\n');
+git(repo, 'add', '.');
+git(repo, 'commit', '-m', 'File statistics baseline');
+const statsBase = git(repo, 'rev-parse', 'HEAD').trim();
+fs.writeFileSync(path.join(repo, 'docs/notes.txt'), 'new note\nsecond note\nanchor\n');
+fs.unlinkSync(path.join(repo, 'gone.txt'));
+fs.renameSync(path.join(repo, 'before.txt'), path.join(repo, 'renamed.txt'));
+fs.writeFileSync(path.join(repo, 'image.bin'), Buffer.from([0, 1, 2]));
 fs.writeFileSync(path.join(repo, 'engine file.txt'), original);
 git(repo, 'add', '.');
 git(repo, 'commit', '-m', 'Desktop fixture');
@@ -126,7 +137,7 @@ async function run() {
         throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
       return response.result.value;
     }
-    async function click(selector, count = 1) {
+    async function click(selector, count = 1, modifiers = 0) {
       const point = await until(() => evaluate(
         '(()=>{const node=document.querySelector(' +
           JSON.stringify(selector) +
@@ -144,6 +155,7 @@ async function run() {
             button: 'left',
             buttons: type === 'mousePressed' ? 1 : 0,
             clickCount,
+            modifiers,
           });
         }
       }
@@ -213,6 +225,41 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+
+    async function assertChangedFiles(expected) {
+      await until(() => evaluate('document.querySelectorAll("#commit-files .file-row").length === ' +
+        Object.keys(expected).length), 'all changed files listed');
+      const actual = await evaluate(`(() => {
+        const counts = element => Array.from(element.querySelectorAll('.stats > span'),
+          span => Number(span.textContent.slice(1)));
+        return {
+          files: Object.fromEntries(Array.from(document.querySelectorAll('#commit-files .file-row'),
+            row => [row.title, counts(row)])),
+          total: counts(document.querySelector('#commit-files-title').parentElement),
+        };
+      })()`);
+      assert.deepEqual(actual.files, expected);
+      const total = Object.values(expected).reduce(([a, d], [added, deleted]) =>
+        [a + added, d + deleted], [0, 0]);
+      assert.deepEqual(actual.total, total);
+    }
+    const stats = {
+      'docs/notes.txt': [2, 1], 'engine file.txt': [44, 0], 'gone.txt': [0, 2],
+      'image.bin': [0, 0], 'renamed.txt': [0, 0],
+    };
+    await assertChangedFiles(stats);
+    await click('[data-action="file-group"]');
+    await assertChangedFiles(stats);
+    await click('[data-action="file:commit:engine file.txt"]');
+    await waitText('.diff-file-button', 'engine file.txt');
+    await assertChangedFiles(stats);
+    await click('[data-action="file:commit:renamed.txt"]');
+    await waitText('#diff-dock-columns', 'No textual changes');
+    await assertChangedFiles(stats);
+    await click('[data-action="commit:' + statsBase + '"]', 1, 2);
+    await waitText('.commit-detail h1', '2 commits selected');
+    await assertChangedFiles({...stats, 'docs/notes.txt': [4, 1], 'gone.txt': [2, 2], 'before.txt': [1, 0]});
+    console.log('PASS per-file and total line counts before opening diffs, grouped files and multi-commit selection');
 
     const registered = readPrefs();
     const current = registered.project;
