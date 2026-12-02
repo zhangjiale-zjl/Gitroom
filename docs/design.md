@@ -6,6 +6,8 @@ Gitroom 是面向 Windows 的轻量 Git 工作台。直接在浏览器打开 [Gi
 
 Windows 桌面版首次启动时显示仓库选择页。打开目录后生成工作区 ID，项目标签、最近项目、收藏和布局保存在用户应用数据目录的 `workspaces.json` 中。再次启动时恢复已打开的真实仓库，也可从选择页重新打开仅保存在历史记录中的项目。
 
+桌面主窗口使用一行顶栏。项目标签、分支和同步操作与右侧的最小化、最大化或还原、关闭按钮处于同一行。仓库选择页也提供这三个窗口按钮。普通窗口使用系统外阴影，在 Windows 11 上显示原生圆角。最大化时窗口贴合工作区边缘，还原时恢复窗口轮廓。拖动顶栏空白处可以移动窗口，双击切换最大化和还原，窗口边缘支持调整大小。
+
 Windows 桌面版首次关闭主窗口时，在跟随工作台主题的对话框中预选 **Run in background**，并勾选 **Use this choice by default**。两个单选项分别对应收进系统托盘和退出 Gitroom。后台运行保留当前仓库和终端会话，单击托盘图标或选择 **Open Gitroom** 即可恢复。确认时将所选方式和复选框状态保存到用户应用数据目录的 `window-close.json`。勾选时后续关闭直接执行，取消勾选时下次关闭预选上次确认的方式并再次询问。
 
 Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window close behavior…**。**Save** 将设置应用于后续关闭。按 **Esc**、**Cancel** 或对话框右上角的 **×** 可放弃本次选择并返回工作台。托盘菜单中的 **Quit Gitroom** 始终直接退出。
@@ -27,7 +29,6 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window cl
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |
 | Worktrees | 左侧列出 Current / Linked 工作树、分支和路径，提供创建与 Prune。右侧显示路径、分支、工作区和锁定状态，提供 Open as project、Lock / Unlock、Remove 和 Submodules。 |
 | Console | 底部抽屉默认收起，支持拖动调高。每个项目在当前浏览器会话中维护独立的 Console 标签卡、输出和输入历史。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭会话，新会话复用最小可用编号。输入 `help`、`clear`、`git status`、`git branch [-a]`、`git log [--oneline]`、`git diff [--staged]` 后即时回显。UI 操作写入活跃会话，命令失败展示退出状态。 |
-| 命令面板 | 顶栏 Commands 或 `Ctrl+K` 打开。模糊搜索 Git 命令、项目、视图、分支和主题。`Go to Hash, Branch or Tag…` 打开 Log 跳转对话框。`Show diff` 显示当前文件的改动，`Toggle diff collapse` 切换嵌入或浮窗 Diff 的折叠状态。`Theme` 可查找 System、Light 和 Dark，方向键选中、Enter 执行、Esc 关闭。 |
 | 主题偏好 | 默认 System，跟随系统浅色或深色偏好实时更新。Light 和 Dark 固定配色。三个入口共用应用级主题偏好，在 `gitroom-prototype:projects` 的 `theme` 字段保存 `system`、`light` 或 `dark`，刷新后恢复。 |
 | 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题菜单同时用文字、勾选和 `aria-checked` 表达当前模式。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
 
@@ -76,7 +77,7 @@ Branches 默认按 `/` 逐级聚合，例如 `Local → feat → stream-cache`�
 - `Text or hash` 匹配提交消息、哈希和引用名。放大镜打开 `Search history`。按 Enter 或停止输入 300 ms 后记录非空搜索词，去重并保留该项目最近八条。选择记录即回填搜索，`Clear search history` 清除记录。
 - 搜索框右侧的 `.*` 启用正则，`Cc` 启用区分大小写。按钮通过 `aria-pressed` 表示状态。非法正则显示错误提示，输入框设置 `aria-invalid="true"`，Log 显示空结果，修正语法后即时恢复。
 - `Branch` 菜单末尾的 `Branch expression…` 接受 `main..feat/stream-cache`、`main..HEAD` 等表达式。Log 显示右端可达、左端不可达的提交，并可组合其他筛选。启用 `First-parent history` 时右端沿第一父链浏览。筛选胶囊显示表达式，`Clear` 清除文本、分支、作者、日期和路径条件。
-- `Ctrl+G` 或命令面板的 `Go to Hash, Branch or Tag…` 打开跳转窗。输入唯一哈希前缀、分支名、标签名或 `HEAD` 后按 Enter，Log 选中对应提交并滚动到可见位置。提交被隐藏时调整筛选或展开折叠项，未知或不唯一的输入在弹窗内提示。
+- `Ctrl+G` 打开 Log 跳转窗。输入唯一哈希前缀、分支名、标签名或 `HEAD` 后按 Enter，Log 选中对应提交并滚动到可见位置。提交被隐藏时调整筛选或展开折叠项，未知或不唯一的输入在弹窗内提示。
 - 单击选择一条提交，`Ctrl+Click` 增减选项，`Shift+Click` 选择从锚点到点击行的可见区间。右击已选行保留多选，右击其他行切换为单选。多选时详情显示 `<N> commits selected` 及哈希和作者，Changed files 按仓库相对路径合并各提交的文件，并汇总增删行。打开文件时，Diff 展示该文件在所选提交中的改动块。
 
 ### 右键菜单
@@ -156,13 +157,13 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 - **Diff 文件边界**在第一块单击 `↑` 滚到文件顶部，从第一块双击 `↑` 打开上一文件的最后一块。在最后一块单击 `↓` 滚到文件底部，从最后一块双击 `↓` 打开下一文件的第一块。到达文件列表首尾时停在当前文件边缘。单 Hunk 文件可向两个方向使用该规则。嵌入、浮窗和全屏的展开状态共用该交互，悬停提示和可访问名称随导航状态更新。
 - **行内差异**按连续删除和新增区段配对，通过公共前缀、公共后缀定位改动区间。成对行在 Split 和 Unified 中使用 `.diff-word-del` 与 `.diff-word-add` 高亮，单侧剩余行保留整行语义色。
 - **阅读布局**根据行号位数计算列宽，Unified 独立显示旧、新行号。长代码行通过横向滚动查看。嵌入 Diff 通过工具栏进入可拖动、可调宽高的浮窗或全屏，关闭后回到嵌入位置。
-- **嵌入 Diff 折叠**通过工具栏右侧的 `Collapse diff` 收起代码和调高分隔线，单行工具栏保留文件选择、展开、浮窗和全屏入口，Commit 列表获得释放的高度。使用 `Expand diff`、单击右侧文件或运行 `Show diff` 可恢复原高度。切换项目时，各项目在当前浏览器会话中记住各自的折叠状态。
-- **浮窗折叠**通过标题栏的 `Collapse floating diff` 收起内容和右下角缩放手柄，保留可拖动的标题栏。全屏或最大化时先恢复为浮窗再折叠。使用 `Expand floating diff` 恢复原宽高。`Ctrl+K` 中的 `Toggle diff collapse` 在 Log 嵌入 Diff 和浮窗均可用，浮窗打开时作用于浮窗。
+- **嵌入 Diff 折叠**通过工具栏右侧的 `Collapse diff` 收起代码和调高分隔线，单行工具栏保留文件选择、展开、浮窗和全屏入口，Commit 列表获得释放的高度。使用 `Expand diff` 或单击右侧文件可恢复原高度。切换项目时，各项目在当前浏览器会话中记住各自的折叠状态。
+- **浮窗折叠**通过标题栏的 `Collapse floating diff` 收起内容和右下角缩放手柄，保留可拖动的标题栏。全屏或最大化时先恢复为浮窗再折叠。使用 `Expand floating diff` 恢复原宽高。
 - **标题栏拖动**在原生全屏或最大化状态下，从标题栏空白处拖动达到 5 像素可还原浮窗尺寸，让标题栏跟随鼠标并在同一次拖动中继续移动。浮窗位置限制在视口内。拖动中按 `Esc` 取消本次移动并恢复浮窗之前的位置。双击标题栏空白处切换最大化与浮窗。
 
 | 场景 | 按键 |
 | --- | --- |
-| 全局 | `Ctrl+K` 打开命令面板，`Ctrl+G` 跳转到哈希、分支或标签，`Ctrl+~` 切换 Console，`1–4` 切换四个一级视图。 |
+| 全局 | `Ctrl+G` 跳转到哈希、分支或标签，`Ctrl+~` 切换 Console，`1–4` 切换四个一级视图。 |
 | Branches | 聚焦本地分支时，`F2` 打开重命名窗，`Delete` 为非 HEAD 分支打开删除确认窗。 |
 | Log | `Ctrl+Click` 增减选中行，`Shift+Click` 选择区间。`↑ / ↓` 或 `k / j` 移动提交，`F2` 编辑聚焦且单选的可改写提交消息，`Enter` 打开浮窗 Diff，`/` 聚焦搜索，`[ / ]` 移动 Hunk，`Alt+↑ / Alt+↓` 移动文件。 |
 | Log 搜索 | 在 `Text or hash` 中按 `Enter` 记录本次搜索。在放大镜按钮上按 `↑ / ↓`、`Enter` 或 `Space` 打开搜索历史，可用方向键、`Enter` 和 `Esc` 浏览、回填或关闭。 |
@@ -170,7 +171,6 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 | Console 输入 | `Enter` 执行，`↑ / ↓` 取回历史命令，回到最新位置时恢复草稿。 |
 | Diff 文件菜单 | 在文件按钮上按 `↑ / ↓`、`Enter` 或 `Space` 打开菜单。`↑ / ↓` 移动选项，`Enter` 选择，`Esc` 关闭。选择或取消时焦点回到文件按钮。 |
 | 主题菜单 | 在状态栏主题按钮或 Gitroom 品牌按钮上按 `↑ / ↓`、`Enter` 或 `Space` 打开。`↑ / ↓` 移动选项，`Enter` 选择，`Esc` 关闭。选择或关闭后焦点回到入口。 |
-| 命令面板 | `↑ / ↓` 移动选项，`Enter` 执行，`Esc` 关闭并返回原焦点。 |
 | Tab 栏 | `← / →` 切换同组 Tab，`Home / End` 跳到首尾。 |
 
 文本输入、下拉选择和 Console 历史使用自身的键盘操作。`Ctrl+Enter` 在 Changes 提交框中可用，全局面板快捷键也可从普通文本框启动。
@@ -222,11 +222,11 @@ V1 的 Console 是 Git 命令日志。后端以操作 ID、工作区 ID、会话
 6. 在 Stashes 创建条目，查看详情、文件和 Diff，验证 Apply、Pop、Branch、Drop。对 Shelf 验证创建、预览、Unshelve、Rename、Delete。重叠时核对 Console 退出状态和工作区数据。
 7. 在 Worktrees 选择 Current 和 Linked，核对状态及 Submodules。新建工作树，验证 Lock、Unlock、Remove、Prune 以及 Open as project。
 8. 通过导航、状态栏和 `Ctrl+~` 展开或收起 Console，调整高度。打开 Console 1、2、3，以鼠标中键关闭 2，再新建会话，确认编号复用 2。用关闭按钮关闭另一个会话。运行 `git status`、`git branch`、`git log`、`git diff`、`help` 和 `clear`，检查历史回调与项目间会话隔离。
-9. 用 `Ctrl+K` 模糊搜索操作、项目、视图和分支，经方向键和 Enter 执行，再验证 Esc 恢复焦点。检查 `1–4` 切换视图及输入框内正常输入。
+9. 用 `1–4` 切换四个一级视图。在搜索框中键入数字，核对数字进入查询且当前视图保持选中。
 10. 在没有已保存主题的浏览器会话打开 HTML，确认状态栏显示 System。用 Playwright 的 `page.emulateMedia({ colorScheme: 'light' })` 和 `page.emulateMedia({ colorScheme: 'dark' })` 交替模拟系统偏好，确认无需刷新即可切换画布、`data-theme`、CSS 与 `meta` 的 `color-scheme`，且 `data-theme-mode` 保持 `system`。
-11. 依次从状态栏选 Light、从 Gitroom 品牌菜单选 Dark、从 `Ctrl+K` 面板运行 `Theme: System`，每次刷新核对模式、状态栏图标和两个菜单的勾选。检查 `gitroom-prototype:projects` 的 `theme` 与所选模式一致。手动模式下切换系统偏好，核对页面配色继续使用指定主题。
+11. 依次从状态栏选 Light、从 Gitroom 品牌菜单选 Dark，再从状态栏选 System。每次刷新核对模式、状态栏图标和两个菜单的勾选。检查 `gitroom-prototype:projects` 的 `theme` 与所选模式一致。手动模式下切换系统偏好，核对页面配色继续使用指定主题。
 12. 在两套配色下检查 Log 图谱、Ref、Diff 增删与行内差异、主按钮、浮窗、下拉选框、文本区和 Console。用方向键、Enter、Esc 检查主题菜单的勾选、焦点和返回行为。提取内联脚本执行 `node --check`，从文件 URL 验证以上路径，确认浏览器 Console 无错误且无未捕获异常。
-13. 调整 Log 嵌入 Diff 的高度，单击 `Collapse diff`，确认只显示单行工具栏，代码区和调高分隔线隐藏，Commit 列表增高。用 `Expand diff` 恢复到原高度。再次折叠并切换项目，确认折叠状态各自保留。分别验证单击右侧文件、运行 `Show diff` 与运行 `Toggle diff collapse` 可展开。
+13. 调整 Log 嵌入 Diff 的高度，单击 `Collapse diff`，确认只显示单行工具栏，代码区和调高分隔线隐藏，Commit 列表增高。用 `Expand diff` 恢复到原高度。再次折叠并切换项目，确认折叠状态各自保留。单击右侧文件确认对应的 Diff 展开。
 14. 打开浮窗并调整尺寸，单击 `Collapse floating diff`，确认仅显示标题栏且可以拖动。使用 `Expand floating diff` 恢复原尺寸。分别在原生全屏和最大化状态下执行折叠，确认浮窗恢复并收起为标题栏。
 15. 分别进入原生全屏和最大化，在标题栏空白处按住鼠标并拖动达到 5 像素，确认浮窗恢复原尺寸、标题栏锚定鼠标，并可在松开前继续移动。拖动中按 `Esc` 检查位置恢复。双击标题栏检查最大化与还原，从文件 URL 验证控制台错误和未捕获异常均为 0。
 16. 用 Playwright 设置视口为 `780×800`。单击 `Collapse Branches`，确认左侧显示 28px 的 `> Branches` 竖条，文字使用 `vertical-rl` 并旋转 180°。单击竖条展开，在 `getBoundingClientRect()` 中核对 Commit 列表与 Branches 的右边界对齐且随之右移。用导航栏开关重复操作。拖动左右分隔线，核对 `.branch-rail` 始终为 32px、分支树和中栏随布局调整。检查 481px 时中栏至少为 190px，480px 时 Branches 保持停靠，Inspector 通过开关打开浮层抽屉。
@@ -241,6 +241,6 @@ V1 的 Console 是 Git 命令日志。后端以操作 ID、工作区 ID、会话
 25. 在独立的 `relay-engine` 示例状态核对各本地分支的 `↙ / ↗`。右键 `main` 核对菜单分组顺序，执行 Update，确认 `↙2` 消失且 Console 出现 `git fetch origin main:main`。对 `fix/retry-budget` 使用 Push…，核对预填目标、确认后 `↗1` 消失，Console 出现 `git push origin fix/retry-budget` 且 HEAD 仍为 `feat/stream-cache`。检查 Rename… 右侧的 `F2`，分别通过菜单和键盘重命名，再通过 Delete 菜单和快捷键验证删除确认。当前分支的 Delete 快捷键不打开确认窗。
 26. 单击 `7a4e921`，用 `Ctrl+Click` 添加 `21dc1b8`，核对单选和多选时 Changed files 均位于 Commit details 上方。向下和向上拖动水平分隔线，确认文件列表随之加高和缩短，两个区域在内容超出时各自滚动。核对多选摘要、聚合文件和增删行，打开文件 Diff。右键选中行，逐项核对复数复制、补丁预览与 Shelf 和两条提交对比。用 `Shift+Click` 选择经过 `c9f46de` 的可见区间，核对跨分支选择时 Squash 和 Drop 禁用且三条以上禁用对比。在独立示例状态分别合并和丢弃 `7a4e921`、`21dc1b8`，确认 HEAD 及第一父链变化、Console 输出和祖先引用。对来自其他分支的两条提交执行 Cherry-Pick，确认按祖先顺序追加。
 27. 切换 Changed files 的 Group by directory，折叠和展开 `src/transport`，切换项目及刷新核对分组记忆。右键 `src/transport/stream.rs`，依次验证浮窗 Diff、Compare with Local、Show History for File、单文件补丁和 Revert Selected Changes。核对 `Path` 胶囊与匹配行、补丁中的单文件路径、Shelf 条目、Changes 中的反向未暂存改动和 Console 记录。
-28. 从 Branch 菜单打开 Branch expression…，输入 `main..feat/stream-cache` 与 `main..HEAD`，核对胶囊和提交集合，验证错误表达式提示及 Clear。用 `Ctrl+G` 按哈希前缀、分支和标签跳转，再用命令面板跳转，检查选中行、滚动位置和未知引用提示。核对浏览器控制台错误与未捕获异常均为 0。
+28. 从 Branch 菜单打开 Branch expression…，输入 `main..feat/stream-cache` 与 `main..HEAD`，核对胶囊和提交集合，验证错误表达式提示及 Clear。用 `Ctrl+G` 按哈希前缀、分支和标签跳转，检查选中行、滚动位置和未知引用提示。核对浏览器控制台错误与未捕获异常均为 0。
 
 交互参考 [CLion Log tab](https://www.jetbrains.com/help/clion/log-tab.html)、[CLion Manage Git branches](https://www.jetbrains.com/help/clion/manage-branches.html) 和 [IntelliJ IDEA Investigate changes](https://www.jetbrains.com/help/idea/investigate-changes.html)。

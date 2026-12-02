@@ -204,11 +204,12 @@ async function run() {
       assert.doesNotMatch(await evaluate('document.body.innerText'), /relay-engine|orbit-dashboard|fjord-cli|Sample registration/);
     }
     await checkLauncher();
+    await call('Page.bringToFront');
     const closeDialog = '.window-close-dialog[open]';
     const closeFile = path.join(appData, 'window-close.json');
     await click('.launcher-close-settings');
     await waitText(closeDialog + ' h2', 'Window close behavior');
-    assert.equal(await evaluate('document.activeElement.value'), 'background');
+    await until(() => evaluate('document.activeElement.value === "background"'), 'initial focus on the background option');
     await click(closeDialog + ' input[value=quit]');
     await click(closeDialog + ' input[type=checkbox]');
     await click(closeDialog + ' button[type=submit]');
@@ -248,10 +249,53 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+    async function checkTitlebar() {
+      const layout = await evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const header = rect('.topbar'), controls = rect('.window-controls'), tabs = rect('#project-tabs');
+        return {
+          inFirstRow: header.top === 0 && controls.top === header.top && controls.bottom <= header.bottom &&
+            tabs.top >= header.top && tabs.bottom <= header.bottom && tabs.width > 0,
+          controlsFit: rect('#top-actions').right <= controls.left && Math.abs(controls.right - innerWidth) <= 1,
+          buttons: [...document.querySelectorAll('.window-controls button')].map(button => button.getAttribute('aria-label')),
+          palette: !!document.querySelector('#palette, [data-action="palette"]')
+        };
+      })()`);
+      assert.deepEqual(layout, {inFirstRow:true, controlsFit:true,
+        buttons:['Minimize window','Maximize window','Close window'], palette:false});
+    }
+    await checkTitlebar();
+    try {
+      await call('Emulation.setDeviceMetricsOverride', {width:460,height:500,deviceScaleFactor:1,mobile:false});
+      await checkTitlebar();
+    } finally {
+      await call('Emulation.clearDeviceMetricsOverride');
+    }
+    for (const type of ['keyDown','keyUp']) {
+      await call('Input.dispatchKeyEvent',{type,key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
+    }
+    assert.equal(await evaluate('!!document.querySelector("dialog[open]")'), false);
+    const [dragX,dragY] = await evaluate(`(() => {
+      const area = document.querySelector('.project-strip').getBoundingClientRect();
+      return [area.right - 8, area.y + area.height / 2];
+    })()`);
+    for (const type of ['mousePressed','mouseReleased']) {
+      await call('Input.dispatchMouseEvent',{type,x:dragX,y:dragY,button:'left',clickCount:2,buttons:type==='mousePressed'?1:0});
+    }
+    await until(() => evaluate(`document.querySelector('.window-controls [aria-label="Restore window"]') &&
+      Math.abs(innerWidth - screen.availWidth) <= 1 && Math.abs(innerHeight - screen.availHeight) <= 1`),
+      'maximized workspace fills the monitor work area');
+    await click('.window-controls [aria-label="Restore window"]');
+    await until(() => evaluate('!!document.querySelector(\'.window-controls [aria-label="Maximize window"]\')'), 'restored project window');
+    await click('.window-controls [aria-label="Close window"]');
+    await waitText(closeDialog + ' h2', 'Close Gitroom');
+    await click(closeDialog + ' [aria-label="Dismiss"]');
+    await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'project close cancelled');
+    console.log('PASS single-row project title bar at normal and minimum widths, drag-region double-click, window controls and Ctrl+K');
     await click('.brand');
     await click('[data-action="window-close-settings"]');
     await waitText(closeDialog + ' h2', 'Window close behavior');
-    assert.equal(await evaluate('document.activeElement.value'), 'quit');
+    await until(() => evaluate('document.activeElement.value === "quit"'), 'initial focus on the saved quit option');
     assert.equal(await evaluate('document.querySelector(".close-remember input").checked'), false);
     await click(closeDialog + ' input[value=background]');
     await click(closeDialog + ' input[type=checkbox]');

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { native } from './native';
 import { WindowClose } from './window-close';
+import { Titlebar } from './titlebar';
 import { openInSession, restoreDesktopSession, type DesktopSession } from './desktop-session';
 import { applyThemeMode, systemColorScheme } from './theme';
 import workspace from './workspace.html?raw';
@@ -96,11 +97,15 @@ function Desktop() {
     }
     void restore().catch(cause => setError(String(cause)));
   }, []);
-  if (error) return <main role="alert">Could not load project history. {error}</main>;
-  if (!session) return null;
-  return session.project
-    ? <Workspace session={session} />
-    : <RepositoryLauncher session={session} onOpen={setSession} />;
+  return <>
+    <Titlebar projects={Boolean(session?.project)} />
+    {error && <main role="alert">Could not load project history. {error}</main>}
+    {session && (session.project
+      ? <Workspace session={session} />
+      : <RepositoryLauncher session={session} onOpen={setSession} />)}
+  </>;
 }
 
-createRoot(document.getElementById('root')!).render(native.active ? <><Desktop /><WindowClose /></> : <Workspace />);
+createRoot(document.getElementById('root')!).render(native.active
+  ? <><Desktop /><WindowClose /></>
+  : <><Titlebar projects /><Workspace /></>);

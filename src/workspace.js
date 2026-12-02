@@ -217,7 +217,7 @@ const sampleTags = [['v0.9.2',9],['v0.9.1',12]];
 const searchTimers = new Map();
 let activeMenu, toastTimer, dialogReturn, logColumnDrag, paneDrag;
 let patchPreview;
-let diffWindowBounds, diffReturnFocus, paletteReturn, paletteIndex=0, paletteResults=[];
+let diffWindowBounds, diffReturnFocus;
 
 function hunksFor(item) {
   return item[1]==='src/transport/stream.rs'?relayDiffHunks:[fileDiffRows(item)];
@@ -518,7 +518,7 @@ function renderChrome() {
     ${icon('branch','sm')}<span class="label">${esc(branchName())}</span>${delta(ahead,'ahead','↑')}${delta(behind,'behind','↓')}${icon('chevron','xs')}</button>
     <div class="sync-actions" aria-label="Remote synchronization">
       ${btn('fetch','refresh','Fetch')}${btn('pull','down','Pull','',delta(behind,'behind','↓'))}${btn('push','up','Push','',delta(ahead,'ahead','↑'))}
-    </div>${btn('palette','search','Commands','command-button','<kbd>Ctrl+K</kbd>')}`;
+    </div>`;
   $('tabs').innerHTML=tabs.map(([id,label,glyph])=>`<button type="button" class="tab" role="tab" id="tab-${id}" tabindex="${state.tab===id?0:-1}"
     aria-controls="workspace" aria-selected="${state.tab===id}" data-action="tab:${id}">${icon(glyph,'sm')}${label}${id==='changes'?`<span class="badge">${repo().changes.length}</span>`:''}</button>`).join('');
   $('workspace').setAttribute('aria-labelledby','project-'+state.project+' tab-'+state.tab);
@@ -1716,18 +1716,6 @@ async function toggleDiffCollapse() {
   updatePaneDividers();
   button.focus({preventScroll:true});
 }
-function showDiff() {
-  const surface=activeDiffSurface();
-  if(!surface?.querySelector('.diff-file-button')) return;
-  if($('diff-window').hidden) {
-    if(state.tab==='log') setDockDiffCollapsed(false);
-  } else if(diffWindowCollapsed()) {
-    setFloatingDiffCollapsed(false);refreshAutoDiff();
-  }
-  updatePaneDividers();
-  activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
-}
-
 function openDiffWindow(forceSplit=false, focus=true) {
   if(!$('diff-dock')) switchView('log');
   if(!selectedEntry()) {toast('Select a file to view changes');return false;}
@@ -3681,91 +3669,6 @@ function updateFilters() {
   renderRows();renderInspector();renderDiff();
 }
 
-const gitCommands=[
-  ['fetch','Fetch','refresh','git remote sync'],['pull','Pull','down','git remote update download'],['push','Push','up','git remote upload'],
-  ['commit-open','Commit','commit','git stage changes'],['branch-new','New branch','branch','git create checkout'],
-  ['stash-new','New stash','stash','git save changes'],['stash-apply-pick','Apply stash','stash','git restore saved changes'],
-  ['merge','Merge branch','branch','integrate'],['rebase','Rebase branch','branch','replay'],
-  ['diff-window','Open floating Diff','diff','compare split'],['diff-fullscreen','Open fullscreen Diff','maximize','compare'],
-  ['console-toggle','Toggle Console','console','terminal command'],
-  ['jump-revision','Go to Hash, Branch or Tag…','target','jump revision head ctrl+g'],
-  ['projects','Open project','folder','switch recent repository'],['path','Register directory path','folder','add project']
-];
-
-function commandList() {
-  const diff=selectedEntry(), changes=state.tab==='changes'&&diff;
-  return [
-    ...gitCommands.map(([id,label,glyph,alias])=>({id,label,glyph,alias,category:'Action'})),
-    ...(diff?[{id:'show-diff',label:'Show diff',glyph:'diff',alias:'expand',category:'Action'}]:[]),
-    ...(!$('diff-window').hidden||state.tab==='log'&&diff?
-      [{id:'diff-collapse',label:'Toggle diff collapse',glyph:'chevron',alias:'expand fold',category:'Action'}]:[]),
-    ...(changes?[{id:changes.side==='working'?'stage-file':'unstage-file',
-      label:changes.side==='working'?'Stage file':'Unstage file',glyph:'changes',alias:'git index',category:'Action'}]:[]),
-    ...Object.entries(themeModes).map(([mode,{label,glyph}])=>({id:'theme:'+mode,label:'Theme: '+label,glyph,category:'Theme'})),
-    ...tabs.map(([id,label,glyph])=>({id:'tab:'+id,label:'View '+label,glyph,category:'View'})),
-    ...projects.map(({id,name,icon:glyph,path})=>({id:'project:'+id,label:name,glyph,alias:path,category:'Project'})),
-    ...Object.keys(repo().heads).map(name=>({id:'checkout:'+name,label:'Checkout '+name,glyph:'branch',category:'Branch'}))
-  ];
-}
-
-function fuzzyScore(label,query) {
-  const index=label.indexOf(query);
-  if(index>=0) return 1000-index*2-label.length;
-  let cursor=0, score=0, previous=-2;
-  for(const char of query) {
-    const next=label.indexOf(char,cursor);
-    if(next<0) return -Infinity;
-    score+=(next===previous+1?9:label[next-1]===' '||next===0?6:1)-(next-cursor);
-    previous=next;cursor=next+1;
-  }
-  return score;
-}
-
-function renderPaletteResults() {
-  const query=$('palette-query').value.trim().toLowerCase();
-  const options=commandList();
-  paletteResults=(query?options.map(option=>({...option,score:query.split(/\s+/).reduce((sum,token)=>{
-    return sum+Math.max(fuzzyScore(option.label.toLowerCase(),token),fuzzyScore((option.alias||'').toLowerCase(),token)-150);
-  },0)})).filter(option=>Number.isFinite(option.score)).sort((a,b)=>b.score-a.score):options);
-  paletteIndex=0;
-  $('palette-results').innerHTML=paletteResults.map(({id,label,glyph,category},index)=>
-    `<div class="pop-item" id="palette-option-${index}" role="option" aria-selected="false" data-command="${esc(id)}">
-      ${icon(glyph,'sm')}<span>${esc(label)}</span><span class="category">${category}</span></div>`).join('');
-  $('palette-empty').hidden=Boolean(paletteResults.length);
-  highlightCommand();
-}
-
-function highlightCommand() {
-  const list=$('palette-results'), selected=list.children[paletteIndex], input=$('palette-query');
-  for(const item of list.children) item.setAttribute('aria-selected',item===selected);
-  if(selected) {
-    input.setAttribute('aria-activedescendant',selected.id);
-    selected.scrollIntoView({block:'nearest'});
-  } else input.removeAttribute('aria-activedescendant');
-}
-
-function openPalette() {
-  const palette=$('palette');
-  if(palette.open) {closePalette();return;}
-  paletteReturn=activeMenu?.anchor||document.activeElement;
-  closeMenu();
-  $('palette-body').innerHTML=`<label class="search">${icon('search','sm')}<input type="search" id="palette-query"
-    role="combobox" aria-label="Search commands" aria-controls="palette-results" aria-expanded="true" aria-autocomplete="list"
-    placeholder="Search actions, projects, branches…" autocomplete="off" spellcheck="false"></label>
-    <div class="palette-results" id="palette-results" role="listbox" aria-label="Commands"></div>
-    <div id="palette-empty" role="status" class="pop-heading" hidden>No matching commands</div>
-    <footer class="palette-help"><kbd>↑ ↓ Navigate</kbd><kbd>Enter Run</kbd><kbd>Esc Close</kbd></footer>`;
-  palette.showModal();
-  $('palette-query').focus();renderPaletteResults();
-}
-
-function closePalette(command) {
-  $('palette').close();
-  if(paletteReturn?.isConnected) paletteReturn.focus({preventScroll:true});
-  paletteReturn=null;
-  if(command) runAction(command);
-}
-
 function selectCommit(hash, scroll=false, modifiers={}) {
   const rows=rowsFor(p());
   const target=rows.find(row=>row.hash===hash);
@@ -3837,11 +3740,10 @@ function runAction(action,source,clickCount=0,modifiers) {
     return;
   }
   if(['graph','column','show','highlight'].includes(key)) {applyLogOption(key,value);return;}
-  if(key!=='palette') closeMenu(inMenu);
+  closeMenu(inMenu);
   if(p().native&&advanced.handle(key,value)) return;
   if(p().native&&sampleActions.has(key)) {toast('Available in Sample mode');return;}
   switch(key) {
-    case 'palette':openPalette();return;
     case 'window-close-settings':void native.configureWindowClose().catch(cause=>toast(String(cause)));return;
     case 'load-log-page':void loadNativePage();return;
     case 'theme':
@@ -3893,12 +3795,8 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'merge':case 'rebase': {
       const merging=key==='merge';
-      const targets=Object.keys(repo().heads).filter(name=>name!==branchName());
-      if(!value&&!targets.length) {toast('Create a target branch first');return;}
-      const fields=value?`<input type="hidden" name="ref" value="${esc(value)}">`:selectField('Target branch','branch',targets);
-      const target=value?' · Target '+filterLabel('branch',value):'';
-      operationDialog(key,merging?'Merge branch':'Rebase branch','branch',fields,merging?'Merge':'Rebase',
-        'Current branch · '+branchName()+target);
+      operationDialog(key,merging?'Merge branch':'Rebase branch','branch',opValue('ref',value),merging?'Merge':'Rebase',
+        'Current branch · '+branchName()+' · Target '+filterLabel('branch',value));
       return;
     }
     case 'panel-left':case 'panel-right':
@@ -4026,7 +3924,6 @@ function runAction(action,source,clickCount=0,modifiers) {
       renderDiff();
       activeDiffSurface()?.querySelector(`[data-action="${action}"]`)?.focus({preventScroll:true});return;
     }
-    case 'show-diff':showDiff();return;
     case 'diff-collapse':void toggleDiffCollapse();return;
     case 'diff-window':openDiffWindow();return;
     case 'diff-fullscreen':if(!$('diff-window').hidden||openDiffWindow(false,false)) void toggleDiffFullscreen();return;
@@ -4060,20 +3957,12 @@ function runAction(action,source,clickCount=0,modifiers) {
       if(entry?.side==='working') operationDialog(key,'Discard changes','undo','', 'Discard', 'Restore unstaged changes in '+entry.item[1]+' from the index?');
       return;
     }
-    case 'commit-open':
-      switchView('changes');if(!rightVisible()) togglePanel('right');$('commit-message').focus();return;
     case 'storage':
       state.storage=value;state.entry='';state.file='';renderWorkspace();return;
     case 'entry':case 'worktree':selectMaster(key,value);return;
     case 'stash-new':case 'shelf-new':
       operationDialog(key,key==='stash-new'?'New stash':'New shelf patch',key==='stash-new'?'stash':'shelf',
         textField('Description','name','Describe the changes'),key==='stash-new'?'Stash changes':'Shelve changes');return;
-    case 'stash-apply-pick': {
-      if(!repo().stash.length) {toast('No stashes in this project');return;}
-      const options=repo().stash.map((entry,index)=>`<option value="${esc(entry.id)}">stash@{${index}} · ${esc(entry.name)}</option>`).join('');
-      operationDialog(key,'Apply stash','stash',`<label class="dialog-label">Stash<select name="entry">${options}</select></label>`,'Apply');
-      return;
-    }
     case 'stash-apply':case 'stash-pop':case 'shelf-apply': {
       const entry=storageEntry();
       if(entry) applySaved(key==='stash-pop'?'pop':'apply',entry);
@@ -4257,16 +4146,10 @@ function submitOperation(form) {
       if(Object.hasOwn(repo().heads,values.old)) renameBranch(values.old,values.name);
       break;
     case 'merge':case 'rebase':
-      if(values.ref) integrate(id,filterLabel('branch',values.ref),refIndex(values.ref));
-      else integrate(id,values.branch);
+      integrate(id,filterLabel('branch',values.ref),refIndex(values.ref));
       break;
     case 'discard':discardChange(selectedEntry()?.item[1]);break;
     case 'stash-new':case 'shelf-new':createSaved(id.split('-')[0],values.name);break;
-    case 'stash-apply-pick': {
-      switchView('stash');
-      state.storage='stash';state.entry=values.entry;
-      applySaved('apply',storageEntry());renderWorkspace();break;
-    }
     case 'stash-branch':case 'stash-drop':case 'shelf-rename':case 'shelf-delete':
       applySaved(id.split('-')[1],storageEntry(),values.name);break;
     case 'worktree-add':case 'worktree-remove':worktreeAction(id.slice(9),values);break;
@@ -4294,7 +4177,7 @@ window.addEventListener('blur',()=>{finishLogColumnDrag(false);finishPaneDrag(fa
 document.addEventListener('fullscreenchange',()=>{
   const panel=$('diff-window'), full=document.fullscreenElement===panel;
   closeMenu();
-  (full?panel:document.body).append($('popover'),$('dialog'),$('palette'),$('toast'));
+  (full?panel:document.body).append($('popover'),$('dialog'),$('toast'));
   if(!panel.hidden) {
     if(!full) {
       if(paneDrag?.restoreAnchor&&!paneDrag.active) finishPaneDrag(false);
@@ -4308,13 +4191,10 @@ document.addEventListener('fullscreenchange',()=>{
 });
 
 document.addEventListener('click',event=>{
-  const command=event.target.closest('[data-command]');
-  if(command) {closePalette(command.dataset.command);return;}
   const button=event.target.closest('button[data-action]');
   if(button) runAction(button.dataset.action,button,event.detail,button.matches('.commit-row')?event:undefined);
   else if(!$('popover').contains(event.target)) closeMenu();
   if(event.target===$('dialog')) closeDialog();
-  if(event.target===$('palette')) closePalette();
 });
 
 document.addEventListener('mousedown',event=>{
@@ -4367,7 +4247,6 @@ document.addEventListener('input',event=>{
     searchTimers.set(project,setTimeout(()=>rememberSearch(value,project),300));
   } else if(id==='branch-search') {state.refQuery=value;renderTree();}
   else if(id==='project-search') $('project-options').innerHTML=projectOptions(value);
-  else if(id==='palette-query') renderPaletteResults();
   else if(id==='commit-message') state.message=value;
 });
 
@@ -4393,7 +4272,6 @@ $('folder-input').addEventListener('change',event=>{
 $('dialog').addEventListener('close',()=>{
   if(!$('dialog').open&&dialogReturn?.isConnected&&document.activeElement===document.body) dialogReturn.focus({preventScroll:true});
 });
-$('palette').addEventListener('cancel',event=>{event.preventDefault();closePalette();});
 
 function moveTab(event) {
   if(!event.target.matches('[role="tab"]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return false;
@@ -4409,20 +4287,6 @@ function moveTab(event) {
 document.addEventListener('keydown',event=>{
   const {key,target}=event;
   const control=event.ctrlKey&&!event.altKey&&!event.metaKey, lower=key.toLowerCase();
-  if(control&&lower==='k'&&!$('dialog').open) {event.preventDefault();openPalette();return;}
-  if($('palette').open) {
-    if(key==='Escape') {event.preventDefault();closePalette();return;}
-    if(key==='Enter'||key==='ArrowUp'||key==='ArrowDown') {
-      event.preventDefault();
-      if(!paletteResults.length||event.isComposing) return;
-      if(key==='Enter') closePalette(paletteResults[paletteIndex].id);
-      else {
-        paletteIndex=(paletteIndex+(key==='ArrowDown'?1:-1)+paletteResults.length)%paletteResults.length;
-        highlightCommand();
-      }
-    }
-    return;
-  }
   if($('dialog').open||event.isComposing) return;
   if(control&&lower==='g') {event.preventDefault();runAction('jump-revision');return;}
   if(control&&(event.code==='Backquote'||key==='~'||key==='`')) {event.preventDefault();closeMenu();toggleConsole();return;}

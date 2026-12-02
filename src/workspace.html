@@ -1,14 +1,4 @@
 <div class="app" id="app">
-  <header class="topbar">
-    <button type="button" class="brand" data-action="brand" aria-label="Gitroom · Current project options" aria-haspopup="menu" aria-expanded="false" aria-controls="popover">
-      <span class="brand-mark" id="brand-icon"></span><span class="brand-name">Gitroom</span><span id="brand-menu-indicator" aria-hidden="true"></span>
-    </button>
-    <div class="project-strip" id="project-strip" aria-label="Project switching">
-      <div class="project-tabs" id="project-tabs" role="tablist" aria-label="Open projects"></div>
-      <button type="button" class="icon-btn" id="project-add" data-action="projects" aria-haspopup="true" aria-expanded="false" aria-label="Open another project" title="Open another project"></button>
-    </div>
-    <div class="top-actions" id="top-actions" aria-label="Repository actions"></div>
-  </header>
   <nav class="navigation" aria-label="Workspace navigation"><div class="tabs" id="tabs" aria-label="Workspace views" role="tablist"></div><div class="view-tools" id="view-tools" aria-label="Workspace panels"></div></nav>
   <main class="workspace-shell" aria-label="Git workspace"><div class="workspace" id="workspace" role="tabpanel" tabindex="-1"></div></main>
   <section class="pane console-drawer" id="console-drawer" aria-label="Git Console" hidden></section>
@@ -21,6 +11,5 @@
   <div class="diff-window-resize" data-pane-drag="window-resize" aria-hidden="true" title="Resize window"></div>
 </section>
 <dialog class="dialog" id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
-<dialog class="dialog palette" id="palette" aria-label="Command palette"><div id="palette-body"></div></dialog>
 <div class="toast" id="toast" role="status" hidden></div>
 <input type="file" id="folder-input" webkitdirectory multiple hidden>

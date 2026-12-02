@@ -19,6 +19,20 @@ public static class GitroomTestWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int x, y; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    public static Point FrameInsets(IntPtr hwnd) {
+        Rect frame;
+        var origin = new Point();
+        if (!GetWindowRect(hwnd, out frame) || !ClientToScreen(hwnd, ref origin)) throw new Exception("Window bounds unavailable");
+        return new Point { x = origin.x - frame.left, y = origin.y - frame.top };
+    }
     [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
@@ -114,7 +128,7 @@ function Start-Client {
 }
 
 function Close-Main {
-    # Title-bar X and Alt+F4 send SC_CLOSE to the top-level window.
+    # Exercise the system close request (Alt+F4) independently of the app's caption button.
     $null = Wait-Value 'enabled, visible title bar' {
         [GitroomTestWindow]::IsWindowVisible($mainWindow) -and [GitroomTestWindow]::IsWindowEnabled($mainWindow)
     }
@@ -207,6 +221,15 @@ function Check-Preference([string]$action, [bool]$remember) {
     }
 }
 
+function Check-RestoredFrame {
+    $insets = [GitroomTestWindow]::FrameInsets($mainWindow)
+    $maxTop = [Math]::Ceiling([GitroomTestWindow]::GetDpiForWindow($mainWindow) / 96.0)
+    # The native shadow uses a side resize margin. Only the thin system border sits above the toolbar.
+    if ($insets.x -le 0 -or $insets.y -lt 0 -or $insets.y -gt $maxTop) {
+        throw "Unexpected restored frame insets: left=$($insets.x), top=$($insets.y)"
+    }
+}
+
 try {
     Start-Client
     Close-Main
@@ -217,7 +240,19 @@ try {
     Wait-Visible $true
     if (Test-Path -LiteralPath $preference) { throw 'Cancel unexpectedly saved a preference' }
     Wait-Launcher
-    Close-Main
+    Check-RestoredFrame
+    Press-Button 'Maximize window'
+    $null = Wait-Value 'maximized native window' { [GitroomTestWindow]::IsZoomed($mainWindow) }
+    Press-Button 'Restore window'
+    $null = Wait-Value 'restored native window' { ![GitroomTestWindow]::IsZoomed($mainWindow) }
+    Check-RestoredFrame
+    Press-Button 'Minimize window'
+    $null = Wait-Value 'minimized native window' { [GitroomTestWindow]::IsIconic($mainWindow) }
+    Tray-Click 0x0202
+    $null = Wait-Value 'restored from minimized' { ![GitroomTestWindow]::IsIconic($mainWindow) }
+    Wait-Launcher
+    Write-Output 'PASS integrated title bar and native shadow frame on launch and restore, maximize and minimize'
+    Press-Button 'Close window'
     Press-Button 'Hide to tray'
     Wait-Visible $false
     Check-Preference 'background' $true
@@ -225,7 +260,7 @@ try {
     Wait-Visible $true
     Wait-DialogClosed
     Wait-Launcher
-    Close-Main
+    Press-Button 'Close window'
     Wait-Visible $false
     Tray-Command 'Quit Gitroom'
     Wait-Exit 'tray Quit Gitroom'
@@ -268,8 +303,8 @@ try {
 
     Start-Client
     Wait-Launcher
-    Close-Main
-    Wait-Exit 'title-bar close with saved quit'
+    Press-Button 'Close window'
+    Wait-Exit 'integrated close button with saved quit'
     Write-Output 'PASS Windows title-bar close, cancellation, tray settings, both saved actions and asking again across restarts'
 } finally {
     if ($client) {
