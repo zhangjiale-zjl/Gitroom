@@ -513,9 +513,20 @@ function renderChrome() {
     (masterView()?'':disclosure('panel-right','panelRight','Toggle right panel',rightVisible(),'right-panel'))+consoleButton();
   $('status').innerHTML=`<span class="status-item ellipsis" id="status-repo" title="${esc(p().path)} · HEAD ${esc(branchName())}">${icon('folder','xs')}<code class="ellipsis">${esc(p().path)}</code></span>
     ${detached()?`<span class="status-item" id="status-head"><code>${esc(branchName())}</code></span>`:''}
-    <span class="spacer"></span>${consoleButton(true)}<span class="status-item"><i class="dot"></i>${p().native?'Local repository':'Sample mode'}</span>`;
+    <span class="spacer"></span>${p().native?`<span class="status-item status-author" id="status-author" hidden>${icon('user','xs')}<span class="ellipsis"></span></span>`:''}
+    ${consoleButton(true)}<span class="status-item"><i class="dot"></i>${p().native?'Local repository':'Sample mode'}</span>`;
+  if(p().native) renderGitAuthor(p().native.author);
   if(region&&focus.dataset.action) region.querySelector(`[data-action="${CSS.escape(focus.dataset.action)}"]`)?.focus({preventScroll:true});
   revealSelectedTab($('project-tabs'));
+}
+
+function renderGitAuthor(author) {
+  const item=$('status-author');
+  item.hidden=author===undefined;
+  if(item.hidden) return;
+  const label=author?`${author.name} <${author.email}>`:'Git author not set';
+  item.title=author?'Git author: '+label:label;
+  item.querySelector('span').textContent=label;
 }
 
 function revealSelectedTab(strip) {
@@ -4373,7 +4384,7 @@ function nativeProject(descriptor) {
   const model = {
     snapshot: {version:0,head:null,branch:null,unborn:true,branches:[],remotes:[],tags:{},changes:[],stash:[],worktrees:[]},
     rows: [], files: new Map(), diffs: new Map(), pending: new Map(), paths:new Map(), nextOffset:0,
-    more: false, fetching: false, sequence: 0, running: false,
+    more: false, fetching: false, sequence: 0, running: false, authorRequest:0,
   };
   return {...descriptor, icon:'git', native:model, repo:buildRepository(model.snapshot,model.rows,model.files,model.diffs)};
 }
@@ -4394,7 +4405,7 @@ async function openNative(path) {
     }
     project.native.registered=true;
     if(project.id!==state.project) switchProject(project.id);
-    else await refreshNative(project);
+    else await registerNative(project);
     return project;
   } catch(error) {
     toast(String(error));
@@ -4674,10 +4685,20 @@ function scheduleNativeSave(preferences) {
 async function registerNative(project) {
   try {
     await ensureNativeRegistration(project);
+    void refreshGitAuthor(project);
     await refreshNative(project);
   } catch(error) {
     if(p()===project) toast(String(error));
   }
+}
+
+async function refreshGitAuthor(project) {
+  const model=project.native;
+  const request=++model.authorRequest;
+  const author=await native.author(project.id).catch(()=>null);
+  if(request!==model.authorRequest) return;
+  model.author=author;
+  if(project===p()) renderGitAuthor(author);
 }
 
 async function ensureNativeRegistration(project) {
@@ -4705,10 +4726,16 @@ export async function initializeWorkspace(preferences) {
   renderChrome();
   renderWorkspace();
   if(native.active) {
-    native.listen((id,version)=>{
-      const project=projects.find(item=>item.id===id);
-      if(project?.native&&!project.native.running&&version>project.native.snapshot.version&&project===p()) void refreshNative(project);
+    native.listen((id,version,configChanged)=>{
+      const project=p();
+      if(project?.id!==id) return;
+      if(configChanged) void refreshGitAuthor(project);
+      if(!project.native.running&&version>project.native.snapshot.version) void refreshNative(project);
     },toast);
+    window.addEventListener('focus',()=>{
+      const project=p();
+      if(project?.native?.registered) void refreshGitAuthor(project);
+    });
     if(p().native) await registerNative(p());
   }
 }

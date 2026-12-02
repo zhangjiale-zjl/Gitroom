@@ -1,5 +1,5 @@
 use crate::{
-    commands::{Action, Event},
+    commands::{self, Action, Event, GitAuthor},
     repository::{Entry, File, LogPage, Result, StatusSnapshot},
     workspaces::{Project, Workspace, Workspaces},
 };
@@ -28,9 +28,11 @@ struct RepoWatch {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Invalidated {
     id: String,
     version: u64,
+    config_changed: bool,
 }
 
 fn should_notify(path: &Path, repo: &Workspace) -> bool {
@@ -65,14 +67,27 @@ fn create_watcher(app: AppHandle) -> Result<RepoWatch> {
             }
             let desktop = app.state::<Desktop>();
             for repo in desktop.repos.all() {
-                let changed = events.iter().any(|event| match event {
-                    Ok(event) => {
-                        !matches!(event.kind, notify::EventKind::Access(_))
-                            && (event.need_rescan()
-                                || event.paths.iter().any(|path| should_notify(path, &repo)))
+                let mut changed = false;
+                let mut config_changed = false;
+                for event in &events {
+                    match event {
+                        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
+                        Ok(event) if !event.need_rescan() => {
+                            for path in &event.paths {
+                                changed |= should_notify(path, &repo);
+                                config_changed |= (path.ends_with("config")
+                                    && path.parent() == Some(repo.common.as_path()))
+                                    || (path.ends_with("config.worktree")
+                                        && path.parent() == Some(repo.gitdir.as_path()));
+                            }
+                        }
+                        _ => {
+                            changed = true;
+                            config_changed = true;
+                            break;
+                        }
                     }
-                    Err(_) => true,
-                });
+                }
                 if changed {
                     for _ in 0..10 {
                         if !repo.gitdir.join("index.lock").exists() {
@@ -85,6 +100,7 @@ fn create_watcher(app: AppHandle) -> Result<RepoWatch> {
                         Invalidated {
                             id: repo.project.id.clone(),
                             version: repo.invalidate(),
+                            config_changed,
                         },
                     );
                 }
@@ -187,6 +203,15 @@ async fn open_repository_folder(app: AppHandle, id: String) -> Result<()> {
 #[tauri::command]
 async fn repository_status(app: AppHandle, id: String) -> Result<StatusSnapshot> {
     blocking(move || app.state::<Desktop>().repos.get(&id)?.status()).await
+}
+
+#[tauri::command]
+async fn repository_author(app: AppHandle, id: String) -> Result<Option<GitAuthor>> {
+    blocking(move || {
+        let repo = app.state::<Desktop>().repos.get(&id)?;
+        Ok(commands::git_author(&repo.workdir))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -377,6 +402,7 @@ pub fn run() {
             open_repository,
             open_repository_folder,
             repository_status,
+            repository_author,
             repository_log,
             revision_files,
             path_history,

@@ -128,6 +128,7 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .statusbar {grid-row: -2 / -1; gap: 9px; padding: 0 12px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 11px}
 .statusbar button, .status-item {display: flex; align-items: center; gap: 5px; white-space: nowrap}
 .statusbar .dot {width: 6px; height: 6px; border-radius: 50%; background: var(--muted)}
+.status-author {min-width: 0; max-width: min(45%, 420px); color: var(--muted)}
 .workspace-shell {display: grid; min-height: 0; min-width: 0}
 .workspace {display: grid; min-height: 0; min-width: 0; overflow: hidden; position: relative}
 .resizable-workspace {--default-left: 208px; --default-right: 294px; grid-template-columns: var(--panel-left,0px) minmax(0,1fr) var(--panel-right,0px)}

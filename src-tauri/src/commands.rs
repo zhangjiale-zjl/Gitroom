@@ -553,6 +553,50 @@ pub fn run(
     Ok(0)
 }
 
+fn git_command(path: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(path)
+        .args(["--no-pager", "-c", "color.ui=never"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Serialize)]
+pub struct GitAuthor {
+    name: String,
+    email: String,
+}
+
+#[cfg(feature = "desktop")]
+pub fn git_author(path: &Path) -> Option<GitAuthor> {
+    let output = git_command(path)
+        .args(["var", "GIT_AUTHOR_IDENT"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let identity = String::from_utf8_lossy(&output.stdout);
+    let (author, _) = identity.rsplit_once('>')?;
+    let (name, email) = author.rsplit_once(" <")?;
+    Some(GitAuthor {
+        name: name.to_owned(),
+        email: email.to_owned(),
+    })
+}
+
 fn execute(path: &Path, invocation: Invocation, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
     let mut args = invocation.args;
     if args[0] == "log" {
@@ -576,29 +620,15 @@ fn execute(path: &Path, invocation: Invocation, emit: &(impl Fn(Event) + Sync)) 
         ),
         exit: None,
     });
-    let mut command = Command::new("git");
-    command
-        .current_dir(path)
-        .args(["--no-pager", "-c", "color.ui=never"])
+    let mut child = git_command(path)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
         .stdin(if invocation.input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("Git could not start: {error}"))?;
     let stdout = child.stdout.take().expect("stdout piped");

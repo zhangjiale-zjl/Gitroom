@@ -11,6 +11,12 @@ const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gitroom-acce
 const repo = path.join(base, 'relay-engine');
 const remote = path.join(base, 'local remote.git');
 const appData = path.join(base, 'appdata');
+const gitConfig = path.join(base, 'gitconfig');
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' };
+delete gitEnv.GIT_AUTHOR_NAME;
+delete gitEnv.GIT_AUTHOR_EMAIL;
+delete gitEnv.GIT_AUTHOR_DATE;
+fs.writeFileSync(gitConfig, '[user]\n\tname = Global QA\n\temail = global-qa@example.invalid\n\tuseConfigOnly = true\n');
 fs.mkdirSync(repo, { recursive: true });
 fs.mkdirSync(remote);
 fs.mkdirSync(appData);
@@ -18,6 +24,7 @@ function git(folder, ...args) {
   return execFileSync('git', args, {
     cwd: folder,
     encoding: 'utf8',
+    env: gitEnv,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -81,7 +88,7 @@ async function run() {
   const port = await freePort();
   const child = spawn(exe, [], {
     env: {
-      ...process.env,
+      ...gitEnv,
       WEBVIEW2_USER_DATA_FOLDER: path.join(base, 'webview'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
       GITROOM_DATA_DIR: appData,
@@ -265,6 +272,24 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+    const checkAuthor = async identity => {
+      await waitText('#status-author:not([hidden])', identity);
+      assert.equal(await evaluate('document.querySelector("#status-author").title'), 'Git author: ' + identity);
+    };
+    await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
+    git(repo, 'config', 'author.name', 'QA 新作者 & Team');
+    git(repo, 'config', 'author.email', 'override@example.invalid');
+    await checkAuthor('QA 新作者 & Team <override@example.invalid>');
+    git(repo, 'config', '--unset', 'author.name');
+    git(repo, 'config', '--unset', 'author.email');
+    git(repo, 'config', '--unset', 'user.email');
+    await checkAuthor('Gitroom QA <global-qa@example.invalid>');
+    git(repo, 'config', 'user.name', '');
+    await waitText('#status-author:not([hidden])', 'Git author not set');
+    git(repo, 'config', 'user.name', 'Gitroom QA');
+    git(repo, 'config', 'user.email', 'gitroom-qa@example.invalid');
+    await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
+    console.log('PASS status bar uses the effective Git author, refreshes on config edits and inherits global fields');
     assert.equal(await evaluate('document.documentElement.dataset.themeMode'),'light');
     assert.equal(readPrefs().theme,'light');
     async function checkTitlebar() {
@@ -680,17 +705,23 @@ async function run() {
       };
       let linkedId;
       if (process.platform === 'win32') {
+        git(repo, 'config', 'extensions.worktreeConfig', 'true');
+        git(linked, 'config', '--worktree', 'user.name', 'Linked QA');
+        git(linked, 'config', '--worktree', 'user.email', 'linked-qa@example.invalid');
         await act('worktree-open');
         await waitText('#status-repo', linked);
+        await checkAuthor('Linked QA <linked-qa@example.invalid>');
         linkedId = await currentTab();
         assert.notEqual(linkedId, current);
         await click('#project-' + current);
+        await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
         await until(() => {
           const saved = readPrefs();
           return saved.project === current && saved.open.includes(linkedId);
         }, 'both project tabs saved');
         await reload();
         await waitText('#log-rows', 'Desktop fixture');
+        await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
 
         const explorer = (...args) => execFileSync('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File',

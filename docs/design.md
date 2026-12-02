@@ -20,7 +20,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 | --- | --- |
 | 顶栏 · 项目 | Gitroom 品牌菜单提供目录登记、历史、收藏和 Settings… 入口。单击项目标签卡可切换项目。桌面版在任一标签的右键菜单提供 `Open in File Explorer`，按该标签的工作树根目录打开文件资源管理器。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭项目。最后一个项目标签卡始终保留。徽标统计含未提交改动的文件数。加号打开可搜索的历史项目和登记入口。 |
 | 顶栏 · Git | 分支胶囊显示当前分支与 Ahead/Behind，Detached HEAD 时显示 `detached <hash>`。分支菜单可 Checkout 或新建并切换。Fetch 刷新示例远端引用，Pull 集成示例入站提交并清零 Behind，Push 回显推送结果并清零 Ahead。Pull 和 Push 需要当前分支。同步操作使用当前分支的上游，默认选择 `origin` 或首个已配置的远端。 |
-| 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。 |
+| 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。桌面状态栏在 Console 左侧显示当前工作树有效的 Git 提交作者和邮箱，切换项目或修改仓库配置后更新。 |
 | Log | 左侧 Branches 按引用类型和目录显示分支和入站、出站计数，竖向工具条作用于所选树节点。中间提供 `Text or hash` 搜索、分支及范围筛选、作者、日期和路径筛选，支持日期或拓扑排序、合并筛选和线性折叠。右侧 Inspector 上方是 Changed files，下方是 Commit details。单击文件展开底部 Diff。 |
 | 布局 | Log 的 Branches 停靠在 CSS Grid 左侧，收起后保留 28px 的 `> Branches` 竖条。展开或收起会重排中间的 Commit 列表与 Diff。视口宽度大于 480px 时 Inspector 停靠在右侧，面板分隔线可拖动或聚焦后用方向键调节。在 481–840px 范围内，中栏最少保留 190px。480px 及以下，Log 的 Inspector 和其他视图的侧栏使用浮层抽屉。Log 的列标题可拖动重排，列边界可调宽。 |
 | Changes | 左侧按 Staged / Unstaged 分组，可以批量暂存或取消。部分暂存文件同时出现在两组，Diff 按所选分组展示 HEAD → Index 或 Index → Working tree。Stage file、Unstage file、Discard 与文件状态位于同一个 Diff 工具栏。每个 Hunk 标题有独立的暂存操作。 |

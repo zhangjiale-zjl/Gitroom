@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type { ThemeMode } from './theme';
 
 export type Project = { id: string; name: string; path: string };
+export type GitAuthor = { name: string; email: string };
 export type File = [kind: string, path: string, added: number, removed: number];
 type Line = [before: number, after: number, marker: string, text: string];
 export type Entry = { item: File; hunks: { lines: Line[]; token?: string }[] };
@@ -63,6 +64,7 @@ export const native = {
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
+  author: (id: string) => invoke<GitAuthor | null>('repository_author', { id }),
   log: (id: string, version: number, offset: number, limit: number) =>
     invoke<Page>('repository_log', { id, version, offset, limit }),
   pathHistory: (id: string, version: number, path: string, revisions: string[]) =>
@@ -75,8 +77,9 @@ export const native = {
     output.onmessage = receive;
     return invoke<number>('repository_action', { id, action, output });
   },
-  listen: (changed: (id: string, version: number) => void, warning: (message: string) => void) => {
-    void listen<{ id: string; version: number }>('repository-invalidated', ({ payload }) => changed(payload.id, payload.version));
+  listen: (changed: (id: string, version: number, configChanged: boolean) => void, warning: (message: string) => void) => {
+    void listen<{ id: string; version: number; configChanged: boolean }>('repository-invalidated', ({ payload }) =>
+      changed(payload.id, payload.version, payload.configChanged));
     void listen<string>('repository-warning', ({ payload }) => warning(payload));
   },
   load: () => invoke<Record<string, unknown> | null>('load_preferences'),
