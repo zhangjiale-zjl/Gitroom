@@ -8,7 +8,9 @@
 
 右键顶部任一项目标签，选择 **Open in File Explorer**，即可在 Windows 文件资源管理器中打开该标签对应的工作树根目录。
 
-首次点击主窗口右上角的 **×** 时，选择 **Run in background** 可将窗口收进系统托盘，选择 **Quit Gitroom** 可退出应用。Gitroom 会记住选择。单击托盘图标可以恢复原窗口，右键菜单提供 **Ask on next close** 和 **Quit Gitroom**。
+首次点击主窗口右上角的 **×** 时，选择 **Run in background** 将窗口收进系统托盘，或选择 **Quit Gitroom** 结束应用。**Use this choice by default** 默认勾选，确认后，以后点击 **×** 会直接执行所选操作。取消勾选后，每次关闭都会询问，并预选上次确认的方式。
+
+要修改默认方式，打开左上角 **Gitroom → Window close behavior…**，调整后点击 **Save**。仓库选择页和托盘右键菜单也提供相同设置。单击托盘图标可恢复后台窗口。
 
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 

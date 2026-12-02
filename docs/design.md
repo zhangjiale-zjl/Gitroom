@@ -6,7 +6,9 @@ Gitroom 是面向 Windows 的轻量 Git 工作台。直接在浏览器打开 [Gi
 
 Windows 桌面版首次启动时显示仓库选择页。打开目录后生成工作区 ID，项目标签、最近项目、收藏和布局保存在用户应用数据目录的 `workspaces.json` 中。再次启动时恢复已打开的真实仓库，也可从选择页重新打开仅保存在历史记录中的项目。
 
-Windows 桌面版首次关闭主窗口时提供 **Run in background**、**Quit Gitroom** 和 **Cancel**。后台模式保留当前窗口、仓库和 Console 会话。单击系统托盘图标或选择 **Open Gitroom** 可恢复窗口。退出模式结束应用。取消会保留窗口并在下次关闭时询问。关闭偏好保存在用户应用数据目录的 `window-close.json` 中。托盘菜单的 **Ask on next close** 恢复询问，**Quit Gitroom** 直接退出。
+Windows 桌面版首次关闭主窗口时，在跟随工作台主题的对话框中预选 **Run in background**，并勾选 **Use this choice by default**。两个单选项分别对应收进系统托盘和退出 Gitroom。后台运行保留当前仓库和终端会话，单击托盘图标或选择 **Open Gitroom** 即可恢复。确认时将所选方式和复选框状态保存到用户应用数据目录的 `window-close.json`。勾选时后续关闭直接执行，取消勾选时下次关闭预选上次确认的方式并再次询问。
+
+Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window close behavior…**。**Save** 将设置应用于后续关闭。按 **Esc**、**Cancel** 或对话框右上角的 **×** 可放弃本次选择并返回工作台。托盘菜单中的 **Quit Gitroom** 始终直接退出。
 
 浏览器原型在 `Sample mode` 中提供 `relay-engine`、`orbit-dashboard`、`fjord-cli` 三个示例仓库。目录选择和路径输入可登记新项目，仓库操作、命令回显和远端计数更新都作用于示例数据。项目历史、打开的项目、仓库状态、分支树布局与收藏、面板尺寸、Log 列布局、搜索历史、Changed files 分组和主题偏好保存在浏览器 `localStorage` 中。实际仓库读写、远端通信和 Git Hooks 由桌面版负责。
 

@@ -358,6 +358,9 @@ pub fn run() {
             crate::terminal::terminal_control,
             load_preferences,
             save_preferences,
+            crate::window_close::native::configure_window_close,
+            crate::window_close::native::pending_window_close,
+            crate::window_close::native::answer_window_close,
         ])
         .run(tauri::generate_context!())
         .expect("Gitroom desktop could not start");

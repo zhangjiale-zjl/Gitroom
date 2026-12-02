@@ -204,6 +204,17 @@ async function run() {
       assert.doesNotMatch(await evaluate('document.body.innerText'), /relay-engine|orbit-dashboard|fjord-cli|Sample registration/);
     }
     await checkLauncher();
+    const closeDialog = '.window-close-dialog[open]';
+    const closeFile = path.join(appData, 'window-close.json');
+    await click('.launcher-close-settings');
+    await waitText(closeDialog + ' h2', 'Window close behavior');
+    assert.equal(await evaluate('document.activeElement.value'), 'background');
+    await click(closeDialog + ' input[value=quit]');
+    await click(closeDialog + ' input[type=checkbox]');
+    await click(closeDialog + ' button[type=submit]');
+    await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'saved settings');
+    assert.deepEqual(JSON.parse(fs.readFileSync(closeFile, 'utf8')), {action:'quit',remember:false});
+    await checkLauncher();
 
     // Even a WebView profile containing previously registered paths must not seed a new native profile.
     const browserOnly = {...legacy, project:'git-0000000000000001', nativeProjects:[
@@ -237,6 +248,19 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+    await click('.brand');
+    await click('[data-action="window-close-settings"]');
+    await waitText(closeDialog + ' h2', 'Window close behavior');
+    assert.equal(await evaluate('document.activeElement.value'), 'quit');
+    assert.equal(await evaluate('document.querySelector(".close-remember input").checked'), false);
+    await click(closeDialog + ' input[value=background]');
+    await click(closeDialog + ' input[type=checkbox]');
+    for (const type of ['keyDown','keyUp']) {
+      await call('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    }
+    await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'cancelled settings');
+    assert.deepEqual(JSON.parse(fs.readFileSync(closeFile, 'utf8')), {action:'quit',remember:false});
+    console.log('PASS launcher and project close settings, saved selection, initial keyboard focus and Escape cancellation');
 
     async function assertChangedFiles(expected) {
       await until(() => evaluate('document.querySelectorAll("#commit-files .file-row").length === ' +

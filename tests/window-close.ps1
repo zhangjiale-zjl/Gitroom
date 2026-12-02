@@ -18,6 +18,7 @@ public static class GitroomTestWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
@@ -80,7 +81,7 @@ $exe = (Resolve-Path -LiteralPath $Executable).Path
 if (Test-Path -LiteralPath $TestDirectory) { throw 'The close test needs a fresh profile.' }
 $env:GITROOM_DATA_DIR = [IO.Path]::GetFullPath((Join-Path $TestDirectory 'appdata'))
 $env:WEBVIEW2_USER_DATA_FOLDER = [IO.Path]::GetFullPath((Join-Path $TestDirectory 'webview'))
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = ''
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
 $preference = Join-Path $env:GITROOM_DATA_DIR 'window-close.json'
 $client = $null
 
@@ -114,43 +115,65 @@ function Start-Client {
 
 function Close-Main {
     # Title-bar X and Alt+F4 send SC_CLOSE to the top-level window.
+    $null = Wait-Value 'enabled, visible title bar' {
+        [GitroomTestWindow]::IsWindowVisible($mainWindow) -and [GitroomTestWindow]::IsWindowEnabled($mainWindow)
+    }
     [GitroomTestWindow]::Post($mainWindow, 0x0112, 0xF060, 0)
 }
 
 function Wait-Visible([bool]$visible) {
-    $null = Wait-Value "main window visible=$visible" {
+    $step = $MyInvocation.ScriptLineNumber
+    $null = Wait-Value "main window visible=$visible at test line $step" {
         !$client.HasExited -and ([GitroomTestWindow]::IsWindowVisible($mainWindow) -eq $visible)
     }
 }
 
-function Invoke-Control([IntPtr]$handle, [string]$label) {
-    $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
-    $condition = New-Object Windows.Automation.PropertyCondition(
-        [Windows.Automation.AutomationElement]::NameProperty, $label)
-    $null = Wait-Value "control '$label'" { $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition) }
-    $details = foreach ($element in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-        $invoke = $null
-        if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
-            $invoke.Invoke()
-            return
-        }
-        $command = [regex]::Match($element.Current.AutomationId, '^CommandButton_(\d+)$')
-        if ($command.Success) {
-            # Common Controls v6 also exposes task-dialog buttons as windowless panes.
-            [GitroomTestWindow]::Post($handle, 0x0466, [int]$command.Groups[1].Value, 0)
-            return
-        }
-        if ($element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $element.Current.NativeWindowHandle) {
-            [GitroomTestWindow]::Post([IntPtr]$element.Current.NativeWindowHandle, 0x00F5, 0, 0)
-            return
-        }
-        $element.Current.ControlType.ProgrammaticName + ' ' + $element.Current.ClassName + ' ' + $element.Current.AutomationId
-    }
-    throw "No actionable control named '$label': $details"
+$radio = [Windows.Automation.ControlType]::RadioButton
+$checkbox = [Windows.Automation.ControlType]::CheckBox
+$button = [Windows.Automation.ControlType]::Button
+$rememberLabel = 'Use this choice by default'
+
+function Find-Control([string]$label, [Windows.Automation.ControlType]$type) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle($mainWindow)
+    $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $label)
+    $role = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type)
+    $root.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.AndCondition]::new($name, $role))
 }
 
-function Choose-Close([string]$choice) {
-    Invoke-Control (Wait-Window '#32770' 'Close Gitroom') $choice
+function Get-Pattern([string]$label, [Windows.Automation.ControlType]$type, [Windows.Automation.AutomationPattern]$pattern) {
+    $element = Wait-Value "control '$label'" { Find-Control $label $type }
+    $element.GetCurrentPattern($pattern)
+}
+
+function Press-Button([string]$label) {
+    (Get-Pattern $label $button ([Windows.Automation.InvokePattern]::Pattern)).Invoke()
+}
+
+function Choose-Action([string]$label) {
+    (Get-Pattern $label $radio ([Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+}
+
+function Toggle-Remember {
+    (Get-Pattern $rememberLabel $checkbox ([Windows.Automation.TogglePattern]::Pattern)).Toggle()
+}
+
+function Check-Dialog([string]$action, [bool]$remember) {
+    if (!(Get-Pattern $action $radio ([Windows.Automation.SelectionItemPattern]::Pattern)).Current.IsSelected) {
+        throw "Expected selected action '$action'"
+    }
+    $state = (Get-Pattern $rememberLabel $checkbox ([Windows.Automation.TogglePattern]::Pattern)).Current.ToggleState
+    if (($state -eq [Windows.Automation.ToggleState]::On) -ne $remember) { throw "Expected remember=$remember" }
+}
+
+function Wait-DialogClosed {
+    $null = Wait-Value 'close dialog dismissed' { !(Find-Control $rememberLabel $checkbox) }
+}
+
+function Wait-Launcher {
+    $null = Wait-Value 'interactive repository launcher' {
+        $open = Find-Control ('Choose directory' + [char]0x2026) $button
+        $open -and $open.Current.IsEnabled -and !$open.Current.IsOffscreen
+    }
 }
 
 function Tray-Click([int]$mouseMessage) {
@@ -168,56 +191,86 @@ function Tray-Command([string]$label) {
     } catch { throw "$_ ($([GitroomTestWindow]::LastMenu))" }
 }
 
-function Wait-Exit {
-    if (!$client.WaitForExit(15000)) { throw 'Gitroom did not exit' }
+function Wait-Exit([string]$source) {
+    if (!$client.WaitForExit(15000)) { throw "Gitroom did not exit after $source" }
     if ($client.ExitCode -ne 0) { throw "Gitroom exited with code $($client.ExitCode)" }
     $client.Dispose()
     $script:client = $null
 }
 
-function Check-Preference([string]$expected) {
-    $null = Wait-Value "saved close preference '$expected'" {
-        (Test-Path -LiteralPath $preference) -and ((Get-Content -Raw -LiteralPath $preference | ConvertFrom-Json) -eq $expected)
+function Check-Preference([string]$action, [bool]$remember) {
+    $null = Wait-Value "saved close preference '$action', remember=$remember" {
+        if (Test-Path -LiteralPath $preference) {
+            $saved = Get-Content -Raw -LiteralPath $preference | ConvertFrom-Json
+            $saved.action -eq $action -and $saved.remember -eq $remember
+        }
     }
 }
 
 try {
     Start-Client
     Close-Main
-    $null = Wait-Window '#32770' 'Close Gitroom'
+    Check-Dialog 'Run in background' $true
     Close-Main
-    Choose-Close 'Cancel'
-    $null = Wait-Value 'cancelled close dialog' { [GitroomTestWindow]::Find($client.Id, '#32770', 'Close Gitroom') -eq [IntPtr]::Zero }
+    Press-Button 'Cancel'
+    Wait-DialogClosed
     Wait-Visible $true
     if (Test-Path -LiteralPath $preference) { throw 'Cancel unexpectedly saved a preference' }
+    Wait-Launcher
     Close-Main
-    Choose-Close 'Run in background'
+    Press-Button 'Hide to tray'
     Wait-Visible $false
-    Check-Preference 'background'
+    Check-Preference 'background' $true
     Tray-Click 0x0202
     Wait-Visible $true
+    Wait-DialogClosed
+    Wait-Launcher
     Close-Main
     Wait-Visible $false
     Tray-Command 'Quit Gitroom'
-    Wait-Exit
-    Check-Preference 'background'
+    Wait-Exit 'tray Quit Gitroom'
+    Check-Preference 'background' $true
+    Write-Output 'PASS first close, cancel, hide, restore and close directly to tray'
 
     Start-Client
+    Wait-Launcher
     Close-Main
     Wait-Visible $false
     Tray-Command 'Open Gitroom'
     Wait-Visible $true
-    Tray-Command 'Ask on next close'
-    Check-Preference 'ask'
+    Wait-Launcher
     Close-Main
-    Choose-Close 'Quit Gitroom'
-    Wait-Exit
-    Check-Preference 'quit'
+    Wait-Visible $false
+    Tray-Command ('Window close behavior' + [char]0x2026)
+    Wait-Visible $true
+    Check-Dialog 'Run in background' $true
+    Choose-Action 'Quit Gitroom'
+    Toggle-Remember
+    Press-Button 'Save'
+    Wait-DialogClosed
+    Wait-Visible $true
+    Check-Preference 'quit' $false
+    Wait-Launcher
+    Close-Main
+    Check-Dialog 'Quit Gitroom' $false
+    Press-Button 'Quit Gitroom'
+    Wait-Exit 'confirming a one-time quit'
+    Write-Output 'PASS background across restart and changing the close action from the tray'
 
     Start-Client
+    Wait-Launcher
     Close-Main
-    Wait-Exit
-    Write-Output 'PASS Windows close prompt, cancellation, tray restore and quit, reset and remembered behavior across restarts'
+    Check-Dialog 'Quit Gitroom' $false
+    Toggle-Remember
+    Press-Button 'Quit Gitroom'
+    Wait-Exit 'confirming quit as the default'
+    Check-Preference 'quit' $true
+
+    Start-Client
+    Wait-Launcher
+    Close-Main
+    Wait-Exit 'title-bar close with saved quit'
+    Write-Output 'PASS Windows title-bar close, cancellation, tray settings, both saved actions and asking again across restarts'
 } finally {
     if ($client) {
         if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }

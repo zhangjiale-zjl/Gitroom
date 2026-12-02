@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { native } from './native';
+import { WindowClose } from './window-close';
 import { openInSession, restoreDesktopSession, type DesktopSession } from './desktop-session';
 import { applyThemeMode, systemColorScheme } from './theme';
 import workspace from './workspace.html?raw';
@@ -76,6 +77,9 @@ function RepositoryLauncher({ session, onOpen }: {
           <span className="project-text"><b>{project.name}</b><small>{project.path}</small></span>
         </button>)}
       </section>}
+      <button className="btn launcher-close-settings" onClick={() => void native.configureWindowClose().catch(cause => setError(String(cause)))}>
+        Window close behavior…
+      </button>
     </section>
   </main>;
 }
@@ -99,4 +103,4 @@ function Desktop() {
     : <RepositoryLauncher session={session} onOpen={setSession} />;
 }
 
-createRoot(document.getElementById('root')!).render(native.active ? <Desktop /> : <Workspace />);
+createRoot(document.getElementById('root')!).render(native.active ? <><Desktop /><WindowClose /></> : <Workspace />);

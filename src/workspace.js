@@ -3828,6 +3828,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
       popItem('projects','Recent projects…','history')+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
+      (native.active?popSeparator+popItem('window-close-settings','Window close behavior…','settings'):'')+
       popSeparator+`<div role="group" aria-label="Theme"><div class="pop-heading" aria-hidden="true">Theme</div>${themeMenuItems()}</div>`);
     else if(key==='filter') openMenu(action,source,optionsFor(value).map(option=>
       popItem('set-filter:'+value+':'+option,option&&option!=='all'?filterLabel(value,option):'Any '+value,state[value]===option?'check':'')).join('')+
@@ -3841,6 +3842,7 @@ function runAction(action,source,clickCount=0,modifiers) {
   if(p().native&&sampleActions.has(key)) {toast('Available in Sample mode');return;}
   switch(key) {
     case 'palette':openPalette();return;
+    case 'window-close-settings':void native.configureWindowClose().catch(cause=>toast(String(cause)));return;
     case 'load-log-page':void loadNativePage();return;
     case 'theme':
       if(!Object.hasOwn(themeModes,value)) return;

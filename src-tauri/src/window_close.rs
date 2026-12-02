@@ -3,21 +3,56 @@ use std::{fs, io, path::Path};
 
 const FILE_NAME: &str = "window-close.json";
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum CloseBehavior {
-    #[default]
-    Ask,
+enum CloseAction {
     Background,
     Quit,
 }
 
-impl CloseBehavior {
-    fn load(directory: &Path) -> Self {
-        fs::File::open(directory.join(FILE_NAME))
-            .ok()
-            .and_then(|file| serde_json::from_reader(file).ok())
-            .unwrap_or_default()
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct ClosePreferences {
+    action: CloseAction,
+    remember: bool,
+}
+
+impl Default for ClosePreferences {
+    fn default() -> Self {
+        Self {
+            action: CloseAction::Background,
+            remember: true,
+        }
+    }
+}
+
+impl ClosePreferences {
+    fn load(directory: &Path) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Preferences(ClosePreferences),
+            Legacy(Legacy),
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Legacy {
+            Ask,
+            Background,
+            Quit,
+        }
+
+        match serde_json::from_reader(fs::File::open(directory.join(FILE_NAME)).ok()?).ok()? {
+            Stored::Preferences(preferences) => Some(preferences),
+            Stored::Legacy(Legacy::Ask) => Some(Self {
+                remember: false,
+                ..Self::default()
+            }),
+            Stored::Legacy(Legacy::Background) => Some(Self::default()),
+            Stored::Legacy(Legacy::Quit) => Some(Self {
+                action: CloseAction::Quit,
+                remember: true,
+            }),
+        }
     }
 
     fn save(self, directory: &Path) -> io::Result<()> {
@@ -33,28 +68,40 @@ impl CloseBehavior {
 
 #[cfg(feature = "desktop")]
 pub(crate) mod native {
-    use super::CloseBehavior;
+    use super::{CloseAction, ClosePreferences};
     use crate::desktop::data_directory;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use serde::Serialize;
+    use std::sync::Mutex;
     use tauri::{
         menu::MenuBuilder,
         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-        App, AppHandle, Manager, WebviewWindow, WindowEvent,
+        App, AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
     };
     use tauri_plugin_dialog::{
         DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
     };
 
     const TRAY_ID: &str = "gitroom";
-    const BACKGROUND: &str = "Run in background";
     const QUIT: &str = "Quit Gitroom";
-    const CANCEL: &str = "Cancel";
-    struct PromptOpen(AtomicBool);
+    #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    enum Purpose {
+        Close,
+        Settings,
+    }
 
-    fn remember(app: &AppHandle, behavior: CloseBehavior) -> Result<(), String> {
-        behavior
-            .save(&data_directory(app)?)
-            .map_err(|err| err.to_string())
+    #[derive(Clone, Serialize)]
+    pub(crate) struct CloseDialog {
+        id: u32,
+        purpose: Purpose,
+        preferences: ClosePreferences,
+        error: Option<String>,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Dialogs {
+        sequence: u32,
+        pending: Option<CloseDialog>,
     }
 
     fn restore(app: &AppHandle) {
@@ -80,7 +127,7 @@ pub(crate) mod native {
         }
         let menu = MenuBuilder::new(app)
             .text("tray-open", "Open Gitroom")
-            .text("tray-ask", "Ask on next close")
+            .text("tray-settings", "Window close behavior…")
             .separator()
             .text("tray-quit", QUIT)
             .build()
@@ -105,12 +152,12 @@ pub(crate) mod native {
             })
             .on_menu_event(|app, event| match event.id().as_ref() {
                 "tray-open" => restore(app),
-                "tray-ask" => {
+                "tray-settings" => {
                     restore(app);
-                    if let Err(error) = remember(app, CloseBehavior::Ask) {
-                        app.dialog()
-                            .message(format!("Could not reset the close preference.\n{error}"))
-                            .show(|_| {});
+                    if let Some(main) = app.get_webview_window("main") {
+                        if let Err(error) = configure_window_close(main) {
+                            app.dialog().message(error).show(|_| {});
+                        }
                     }
                 }
                 "tray-quit" => app.exit(0),
@@ -121,80 +168,82 @@ pub(crate) mod native {
         Ok(())
     }
 
-    fn release_prompt(window: &WebviewWindow) {
-        window
-            .state::<PromptOpen>()
-            .0
-            .store(false, Ordering::Release);
+    fn saved(window: &WebviewWindow) -> Option<ClosePreferences> {
+        ClosePreferences::load(&data_directory(window.app_handle()).ok()?)
     }
 
-    fn cannot_hide(window: &WebviewWindow, reason: String) {
-        let main = window.clone();
-        let message = format!("Gitroom could not move to the system tray.\n{reason}\n\nQuit now or keep the window open.");
+    fn show_dialog(
+        window: &WebviewWindow,
+        purpose: Purpose,
+        preferences: Option<ClosePreferences>,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let state = window.state::<Mutex<Dialogs>>();
+        let mut dialogs = state.lock().map_err(|err| err.to_string())?;
+        if dialogs.pending.is_some() {
+            return Ok(());
+        }
+        dialogs.sequence += 1;
+        let request = CloseDialog {
+            id: dialogs.sequence,
+            purpose,
+            preferences: preferences.unwrap_or_default(),
+            error,
+        };
+        // Keep the request until answered, including when × is clicked before the webview subscribes.
         window
-            .dialog()
-            .message(message)
-            .parent(window)
-            .title("Close Gitroom")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                QUIT.into(),
-                CANCEL.into(),
-            ))
-            .show_with_result(move |result| {
-                release_prompt(&main);
-                if matches!(result, MessageDialogResult::Custom(label) if label == QUIT) {
-                    main.app_handle().exit(0);
-                }
-            });
+            .emit_to(window.label(), "window-close-dialog", &request)
+            .map_err(|err| err.to_string())?;
+        dialogs.pending = Some(request);
+        Ok(())
     }
 
-    fn apply(window: &WebviewWindow, behavior: CloseBehavior) {
-        match behavior {
-            CloseBehavior::Background => {
-                if let Err(error) = window.hide() {
-                    cannot_hide(window, error.to_string());
-                    return;
+    #[tauri::command]
+    pub(crate) fn configure_window_close(window: WebviewWindow) -> Result<(), String> {
+        show_dialog(&window, Purpose::Settings, saved(&window), None)
+    }
+
+    #[tauri::command]
+    pub(crate) fn pending_window_close(
+        state: State<'_, Mutex<Dialogs>>,
+    ) -> Result<Option<CloseDialog>, String> {
+        Ok(state.lock().map_err(|err| err.to_string())?.pending.clone())
+    }
+
+    #[tauri::command]
+    pub(crate) fn answer_window_close(
+        window: WebviewWindow,
+        id: u32,
+        preferences: Option<ClosePreferences>,
+    ) -> Result<(), String> {
+        let state = window.state::<Mutex<Dialogs>>();
+        let mut dialogs = state.lock().map_err(|err| err.to_string())?;
+        let Some(dialog) = dialogs.pending.as_ref().filter(|request| request.id == id) else {
+            return Ok(());
+        };
+        if let Some(preferences) = preferences {
+            let closing = dialog.purpose == Purpose::Close;
+            if closing && preferences.action == CloseAction::Background {
+                ensure_tray(window.app_handle())?;
+            }
+            preferences
+                .save(&data_directory(window.app_handle())?)
+                .map_err(|err| format!("Could not save the close preference. {err}"))?;
+            if closing {
+                match preferences.action {
+                    CloseAction::Background => window
+                        .hide()
+                        .map_err(|err| format!("Could not hide the window. {err}"))?,
+                    CloseAction::Quit => window.app_handle().exit(0),
                 }
             }
-            CloseBehavior::Quit => window.app_handle().exit(0),
-            CloseBehavior::Ask => {}
         }
-        release_prompt(window);
-    }
-
-    fn ask(window: &WebviewWindow) {
-        let main = window.clone();
-        let message = concat!(
-            "Keep Gitroom running in the system tray or quit?\n\n",
-            "Gitroom will remember your choice. To choose again, right-click the tray icon ",
-            "and select “Ask on next close”."
-        );
-        window.dialog()
-            .message(message)
-            .parent(window)
-            .title("Close Gitroom")
-            .buttons(MessageDialogButtons::YesNoCancelCustom(BACKGROUND.into(), QUIT.into(), CANCEL.into()))
-            .show_with_result(move |result| {
-                let behavior = match result {
-                    MessageDialogResult::Custom(label) if label == BACKGROUND => CloseBehavior::Background,
-                    MessageDialogResult::Custom(label) if label == QUIT => CloseBehavior::Quit,
-                    _ => { release_prompt(&main); return; }
-                };
-                if let Err(error) = remember(main.app_handle(), behavior) {
-                    let window = main.clone();
-                    main.dialog()
-                        .message(format!("Could not save the close preference. Your choice will apply this time.\n{error}"))
-                        .parent(&main).kind(MessageDialogKind::Warning)
-                        .show(move |_| apply(&window, behavior));
-                } else {
-                    apply(&main, behavior);
-                }
-            });
+        dialogs.pending = None;
+        Ok(())
     }
 
     pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-        app.manage(PromptOpen(AtomicBool::new(false)));
+        app.manage(Mutex::new(Dialogs::default()));
         let main = app
             .get_webview_window("main")
             .ok_or("Gitroom main window is unavailable")?;
@@ -203,21 +252,48 @@ pub(crate) mod native {
             let WindowEvent::CloseRequested { api, .. } = event else {
                 return;
             };
+            if window
+                .state::<Mutex<Dialogs>>()
+                .lock()
+                .unwrap()
+                .pending
+                .is_some()
+            {
+                api.prevent_close();
+                return;
+            }
             let app = window.app_handle();
-            let behavior = data_directory(app)
-                .map(|dir| CloseBehavior::load(&dir))
-                .unwrap_or_default();
-            if behavior == CloseBehavior::Quit {
+            let preferences = saved(&window);
+            let automatic = preferences.filter(|p| p.remember).map(|p| p.action);
+            if automatic == Some(CloseAction::Quit) {
                 return;
             }
             api.prevent_close();
-            if window.state::<PromptOpen>().0.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            match ensure_tray(app) {
-                Err(error) => cannot_hide(&window, error),
-                Ok(()) if behavior == CloseBehavior::Background => apply(&window, behavior),
-                Ok(()) => ask(&window),
+            let error = if automatic == Some(CloseAction::Background) {
+                match ensure_tray(app).and_then(|_| window.hide().map_err(|err| err.to_string())) {
+                    Ok(()) => return,
+                    Err(reason) => Some(format!("Could not run in the background. {reason}")),
+                }
+            } else {
+                None
+            };
+            if let Err(reason) = show_dialog(&window, Purpose::Close, preferences, error) {
+                let app = app.clone();
+                window
+                    .dialog()
+                    .message(format!("Could not display the close options. {reason}"))
+                    .parent(&window)
+                    .title("Close Gitroom")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        QUIT.into(),
+                        "Cancel".into(),
+                    ))
+                    .show_with_result(move |result| {
+                        if matches!(result, MessageDialogResult::Custom(label) if label == QUIT) {
+                            app.exit(0);
+                        }
+                    });
             }
         });
         // A temporarily unavailable notification area must not prevent the main window from opening.
@@ -233,18 +309,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_close_asks_and_choices_survive_reopening_the_profile() {
+    fn first_close_prompts_with_remember_checked_and_saved_choices_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(CloseBehavior::load(dir.path()), CloseBehavior::Ask);
-        for behavior in [
-            CloseBehavior::Background,
-            CloseBehavior::Quit,
-            CloseBehavior::Ask,
-        ] {
-            behavior.save(dir.path()).unwrap();
-            assert_eq!(CloseBehavior::load(dir.path()), behavior);
+        assert_eq!(ClosePreferences::load(dir.path()), None);
+        assert!(ClosePreferences::default().remember);
+        for action in [CloseAction::Background, CloseAction::Quit] {
+            for remember in [true, false] {
+                let preferences = ClosePreferences { action, remember };
+                preferences.save(dir.path()).unwrap();
+                assert_eq!(ClosePreferences::load(dir.path()), Some(preferences));
+            }
         }
-        fs::write(dir.path().join(FILE_NAME), b"invalid preference").unwrap();
-        assert_eq!(CloseBehavior::load(dir.path()), CloseBehavior::Ask);
+    }
+
+    #[test]
+    fn reads_existing_close_modes_and_recovers_from_invalid_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        for (json, expected) in [
+            (r#""background""#, Some(ClosePreferences::default())),
+            (
+                r#""quit""#,
+                Some(ClosePreferences {
+                    action: CloseAction::Quit,
+                    remember: true,
+                }),
+            ),
+            (
+                r#""ask""#,
+                Some(ClosePreferences {
+                    remember: false,
+                    ..ClosePreferences::default()
+                }),
+            ),
+            ("invalid preference", None),
+        ] {
+            fs::write(dir.path().join(FILE_NAME), json).unwrap();
+            assert_eq!(ClosePreferences::load(dir.path()), expected);
+        }
     }
 }

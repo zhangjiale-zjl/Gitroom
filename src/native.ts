@@ -19,6 +19,10 @@ export type Snapshot = {
 export type Commit = { oid: string; message: string; body: string; author: string; authored: number; committed: number; parents: string[] };
 type Page = { rows: Commit[]; more: boolean; nextOffset: number };
 export type Output = { stream: 'command' | 'stdout' | 'stderr' | 'exit'; text: string; exit: number | null };
+export type ClosePreferences = { action: 'background' | 'quit'; remember: boolean };
+export type CloseDialogRequest = {
+  id: number; purpose: 'close' | 'settings'; preferences: ClosePreferences; error: string | null;
+};
 
 export type Action =
   | { kind: 'stage' | 'unstage'; path?: string }
@@ -46,6 +50,13 @@ export type Action =
 
 export const native = {
   active: isTauri(),
+  configureWindowClose: () => invoke<void>('configure_window_close'),
+  pendingWindowClose: () => invoke<CloseDialogRequest | null>('pending_window_close'),
+  onWindowCloseDialog: (show: (dialog: CloseDialogRequest) => void) =>
+    listen<CloseDialogRequest>('window-close-dialog', ({ payload }) => show(payload),
+      { target: { kind: 'WebviewWindow', label: 'main' } }),
+  answerWindowClose: (id: number, preferences: ClosePreferences | null) =>
+    invoke<void>('answer_window_close', { id, preferences }),
   chooseFolder: () => open({ directory: true, multiple: false }),
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),
