@@ -3389,6 +3389,7 @@ function showContextMenu(anchor, point) {
       const pinned=state.pin.has(value);
       label='Project';
       items=[...(value!==state.project?[['project:'+value,'Switch to project','folder']]:[]),
+        ['open-in-explorer:'+value,'Open in File Explorer','folder',true],
         ['pin:'+value,pinned?'Unpin project':'Pin project','star'],
         ...(state.openProjects.length>1?[['close-project:'+value,'Close project','close']]:[]),
         ['projects','Open another project…','plus']];

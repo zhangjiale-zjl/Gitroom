@@ -6,6 +6,8 @@
 
 双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
 
+右键顶部任一项目标签，选择 **Open in File Explorer**，即可在 Windows 文件资源管理器中打开该标签对应的工作树根目录。
+
 首次点击主窗口右上角的 **×** 时，选择 **Run in background** 可将窗口收进系统托盘，选择 **Quit Gitroom** 可退出应用。Gitroom 会记住选择。单击托盘图标可以恢复原窗口，右键菜单提供 **Ask on next close** 和 **Quit Gitroom**。
 
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。

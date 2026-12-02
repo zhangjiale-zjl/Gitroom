@@ -48,6 +48,7 @@ export const native = {
   active: isTauri(),
   chooseFolder: () => open({ directory: true, multiple: false }),
   open: (path: string) => invoke<Project>('open_repository', { path }),
+  openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
   log: (id: string, version: number, offset: number, limit: number) =>
     invoke<Page>('repository_log', { id, version, offset, limit }),

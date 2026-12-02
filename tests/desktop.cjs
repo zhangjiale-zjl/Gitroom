@@ -149,7 +149,7 @@ async function run() {
         throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
       return response.result.value;
     }
-    async function click(selector, count = 1, modifiers = 0) {
+    async function click(selector, count = 1, modifiers = 0, button = 'left') {
       const point = await until(() => evaluate(
         '(()=>{const node=document.querySelector(' +
           JSON.stringify(selector) +
@@ -164,8 +164,8 @@ async function run() {
             type,
             x,
             y,
-            button: 'left',
-            buttons: type === 'mousePressed' ? 1 : 0,
+            button,
+            buttons: type === 'mousePressed' ? (button === 'right' ? 2 : 1) : 0,
             clickCount,
             modifiers,
           });
@@ -534,7 +534,7 @@ async function run() {
         if (await evaluate('document.querySelector("#dialog").open')) await close();
         return false;
       }, 'linked branch available');
-      const linked = path.join(base, 'linked worktree');
+      const linked = path.join(base, 'linked worktree, 目录 & cache');
       await field('path', linked);
       await field('branch', 'linked');
       await submit();
@@ -551,9 +551,54 @@ async function run() {
         () => !git(repo, 'worktree', 'list', '--porcelain').includes('locked'),
         'worktree unlocked',
       );
+      const currentTab = () => evaluate('document.querySelector(".project-tab.current").dataset.tabId');
+      const openFolderMenu = async id => {
+        await click('#project-' + id, 1, 0, 'right');
+        const item = '#popover ' + byAction('open-in-explorer:' + id);
+        await waitText(item, 'Open in File Explorer');
+        return item;
+      };
+      let linkedId;
+      if (process.platform === 'win32') {
+        await act('worktree-open');
+        await waitText('#status-repo', linked);
+        linkedId = await currentTab();
+        assert.notEqual(linkedId, current);
+        await click('#project-' + current);
+        await until(() => {
+          const saved = readPrefs();
+          return saved.project === current && saved.open.includes(linkedId);
+        }, 'both project tabs saved');
+        await reload();
+        await waitText('#log-rows', 'Desktop fixture');
+
+        const explorer = (...args) => execFileSync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File',
+          path.join(__dirname, 'explorer-folder.ps1'), ...args,
+        ], {encoding: 'utf8', windowsHide: true, timeout: 25000}).trim();
+        for (const [tab, directory] of [[linkedId, linked], [current, repo]]) {
+          const item = await openFolderMenu(tab);
+          assert.equal(await currentTab(), current);
+          const existing = explorer();
+          await click(item);
+          const args = ['-ExpectedFolder', directory];
+          if (existing) args.push('-ExistingWindows', existing);
+          explorer(...args);
+          assert.equal(await currentTab(), current);
+        }
+        await act('tab:worktrees');
+        await act('worktree:' + linked);
+      }
       await act('worktree-remove');
       await submit();
       assert.ok(!fs.existsSync(linked));
+      if (linkedId) {
+        await click(await openFolderMenu(linkedId));
+        await waitText('#toast', 'Repository folder is unavailable');
+        assert.equal(await currentTab(), current);
+        await act('close-project:' + linkedId);
+        console.log('PASS File Explorer opens the right-clicked current and inactive worktree roots, including after reload');
+      }
       await act('worktree-prune');
       await submit();
       console.log('PASS create, lock, unlock, remove and prune linked worktrees');

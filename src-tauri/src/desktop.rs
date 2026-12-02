@@ -138,6 +138,54 @@ async fn open_repository(app: AppHandle, path: String) -> Result<Project> {
 }
 
 #[tauri::command]
+async fn open_repository_folder(app: AppHandle, id: String) -> Result<()> {
+    blocking(move || {
+        let workspace = app.state::<Desktop>().repos.get(&id)?;
+        let directory = &workspace.workdir;
+        if !directory.is_dir() {
+            return Err(format!(
+                "Repository folder is unavailable: {}",
+                directory.display()
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let windows = std::env::var_os("SystemRoot").ok_or("Windows directory unavailable.")?;
+            // Explorer resolves "." in the working directory, including names containing commas.
+            std::process::Command::new(PathBuf::from(windows).join("explorer.exe"))
+                .current_dir(directory)
+                .arg(".")
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| {
+                    format!(
+                        "Could not open {} in File Explorer: {err}",
+                        directory.display()
+                    )
+                })
+        }
+        #[cfg(not(windows))]
+        {
+            let manager = if cfg!(target_os = "macos") {
+                "open"
+            } else {
+                "xdg-open"
+            };
+            let status = std::process::Command::new(manager)
+                .arg(directory)
+                .status()
+                .map_err(|err| err.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("{manager} exited with {status}"))
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
 async fn repository_status(app: AppHandle, id: String) -> Result<StatusSnapshot> {
     blocking(move || app.state::<Desktop>().repos.get(&id)?.status()).await
 }
@@ -298,6 +346,7 @@ pub fn run() {
         .setup(crate::window_close::native::setup)
         .invoke_handler(tauri::generate_handler![
             open_repository,
+            open_repository_folder,
             repository_status,
             repository_log,
             revision_files,

@@ -3109,6 +3109,7 @@ function showContextMenu(anchor, point) {
       const pinned=state.pin.has(value);
       label='Project';
       items=[...(value!==state.project?[['project:'+value,'Switch to project','folder']]:[]),
+        ['open-in-explorer:'+value,'Open in File Explorer','folder',!native.active],
         ['pin:'+value,pinned?'Unpin project':'Pin project','star'],
         ...(state.openProjects.length>1?[['close-project:'+value,'Close project','close']]:[]),
         ['projects','Open another project…','plus']];
@@ -3846,6 +3847,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       state.theme=value;applyThemeMode(state.theme);renderThemeButton();saveProjects();return;
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
+    case 'open-in-explorer':void openProjectInExplorer(value);return;
     case 'close-project':closeProject(value);return;
     case 'pin': {
       const id=value||state.project;
@@ -4832,13 +4834,28 @@ function scheduleNativeSave(preferences) {
 
 async function registerNative(project) {
   try {
-    if(!project.native.registered) {
-      await native.open(project.path);
-      project.native.registered=true;
-    }
+    await ensureNativeRegistration(project);
     await refreshNative(project);
   } catch(error) {
     if(p()===project) toast(String(error));
+  }
+}
+
+async function ensureNativeRegistration(project) {
+  if(project.native.registered) return;
+  const descriptor=await native.open(project.path);
+  if(descriptor.id!==project.id) throw Error('Repository location changed: '+project.path);
+  project.native.registered=true;
+}
+
+async function openProjectInExplorer(id) {
+  const project=projects.find(item=>item.id===id);
+  if(!project?.native) return;
+  try {
+    await ensureNativeRegistration(project);
+    await native.openInExplorer(project.id);
+  } catch(error) {
+    toast(String(error));
   }
 }
 
