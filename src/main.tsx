@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { native } from './native';
-import { WindowClose } from './window-close';
+import { WindowDialogs } from './window-close';
 import { Titlebar } from './titlebar';
 import { openInSession, restoreDesktopSession, type DesktopSession } from './desktop-session';
-import { applyThemeMode, systemColorScheme } from './theme';
+import { applyThemeMode } from './theme';
 import workspace from './workspace.html?raw';
 import './workspace.css';
+import './settings.css';
 
 function Workspace({ session }: { session?: DesktopSession }) {
   const [failure, setFailure] = useState('');
@@ -29,13 +30,6 @@ function RepositoryLauncher({ session, onOpen }: {
   const [busy, setBusy] = useState(false);
   const opening = useRef(false);
   const recent = session.age.flatMap(id => session.nativeProjects.filter(project => project.id === id));
-
-  useEffect(() => {
-    const apply = () => applyThemeMode(session.theme);
-    apply();
-    systemColorScheme.addEventListener('change', apply);
-    return () => systemColorScheme.removeEventListener('change', apply);
-  }, [session.theme]);
 
   async function openRepository(input?: string) {
     if (opening.current) return;
@@ -78,8 +72,8 @@ function RepositoryLauncher({ session, onOpen }: {
           <span className="project-text"><b>{project.name}</b><small>{project.path}</small></span>
         </button>)}
       </section>}
-      <button className="btn launcher-close-settings" onClick={() => void native.configureWindowClose().catch(cause => setError(String(cause)))}>
-        Window close behavior…
+      <button className="btn launcher-settings" onClick={() => void native.openSettings().catch(cause => setError(String(cause)))}>
+        Settings…
       </button>
     </section>
   </main>;
@@ -92,6 +86,7 @@ function Desktop() {
     async function restore() {
       const saved = await native.load();
       const next = restoreDesktopSession(saved);
+      applyThemeMode(next.theme);
       if (saved && JSON.stringify(saved) !== JSON.stringify(next)) await native.save(next);
       setSession(next);
     }
@@ -103,9 +98,10 @@ function Desktop() {
     {session && (session.project
       ? <Workspace session={session} />
       : <RepositoryLauncher session={session} onOpen={setSession} />)}
+    {(session || error) && <WindowDialogs />}
   </>;
 }
 
 createRoot(document.getElementById('root')!).render(native.active
-  ? <><Desktop /><WindowClose /></>
+  ? <Desktop />
   : <><Titlebar projects /><Workspace /></>);

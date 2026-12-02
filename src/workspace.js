@@ -1,5 +1,6 @@
 import { native } from './native';
-import { applyThemeMode, systemColorScheme } from './theme';
+import { applyThemeMode, currentThemeMode } from './theme';
+import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
 
@@ -41,9 +42,6 @@ const iconPaths = {
   copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5a1 1 0 0 0-1-1H6a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1"/>',
   edit:'<path d="m13.5 6.5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>',
   undo:'<path d="M8 5 3 10l5 5m-5-5h12a5 5 0 0 1 0 10h-3"/>',
-  monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
-  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
-  moon:'<path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5a8.7 8.7 0 1 0 10.7 10.7Z"/>',
   star:'<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/>',
   branchUpdate:'<path d="M19 5 5 19m0-10v10h10"/>',
   trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5"/>',
@@ -171,11 +169,6 @@ const projectBranchLayouts = new Map();
 const projectLogPreferences = new Map();
 const projectViews = new Map();
 const historyKey = 'gitroom-prototype:projects';
-const themeModes = {
-  system:{label:'System',glyph:'monitor'},
-  light:{label:'Light',glyph:'sun'},
-  dark:{label:'Dark',glyph:'moon'}
-};
 
 function newProjectView() {
   return {
@@ -194,7 +187,7 @@ function newProjectView() {
 }
 
 const state = {...newProjectView(), project:projects[0]?.id??null, openProjects:projects.map(project=>project.id),
-  age:projects.map(project=>project.id), pin:new Set(), consoleOpen:false, theme:'system'};
+  age:projects.map(project=>project.id), pin:new Set(), consoleOpen:false};
 const projectViewKeys = Object.keys(newProjectView());
 const p = () => projects.find(project=>project.id===state.project);
 const repo = () => p().repo;
@@ -355,9 +348,11 @@ function logPreferences(project=state.project) {
 
 function loadProjects(saved) {
   try {
-    if(!native.active) saved=JSON.parse(localStorage.getItem(historyKey));
+    if(!native.active) {
+      saved=JSON.parse(localStorage.getItem(historyKey));
+      applyThemeMode(['light','dark'].includes(saved?.theme)?saved.theme:'system');
+    }
     if(!saved) return;
-    if(typeof saved.theme==='string'&&Object.hasOwn(themeModes,saved.theme)) state.theme=saved.theme;
     if(native.active) {
       projects.push(...saved.nativeProjects.map(nativeProject));
     } else {
@@ -399,7 +394,7 @@ function loadProjects(saved) {
 function saveProjects() {
   try {
     const preferences={
-      project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:state.theme,
+      project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:currentThemeMode(),
       columnLayouts:Object.fromEntries(projectColumnLayouts),paneLayouts:Object.fromEntries(projectPaneLayouts),
       logPreferences:Object.fromEntries(projectLogPreferences),
       branchLayouts:Object.fromEntries([...projectBranchLayouts].map(([id,layout])=>[id,{
@@ -485,14 +480,6 @@ const toggleAttrs = (name,on,controls) => `aria-label="${name}" title="${name}" 
 const disclosure = (id,glyph,label,on,controls,extra='') =>
   `<button type="button" class="icon-btn ${on?'active':''} ${extra}" data-action="${id}" ${toggleAttrs(label,on,controls)}>${icon(glyph,'sm')}</button>`;
 
-function renderThemeButton() {
-  const {label,glyph}=themeModes[state.theme];
-  const button=$('theme-button');
-  button.title='Theme: '+label;
-  button.setAttribute('aria-label',button.title);
-  button.innerHTML=icon(glyph,'xs')+`<span>${label}</span>`;
-}
-
 function renderChrome() {
   const focus=document.activeElement;
   const regions=['project-tabs','top-actions','tabs','view-tools','status'].map($);
@@ -526,9 +513,7 @@ function renderChrome() {
     (masterView()?'':disclosure('panel-right','panelRight','Toggle right panel',rightVisible(),'right-panel'))+consoleButton();
   $('status').innerHTML=`<span class="status-item ellipsis" id="status-repo" title="${esc(p().path)} · HEAD ${esc(branchName())}">${icon('folder','xs')}<code class="ellipsis">${esc(p().path)}</code></span>
     ${detached()?`<span class="status-item" id="status-head"><code>${esc(branchName())}</code></span>`:''}
-    <span class="spacer"></span>${consoleButton(true)}<span class="status-item"><i class="dot"></i>${p().native?'Local repository':'Sample mode'}</span>
-    <button type="button" class="theme-button" id="theme-button" data-action="theme-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="popover"></button>`;
-  renderThemeButton();
+    <span class="spacer"></span>${consoleButton(true)}<span class="status-item"><i class="dot"></i>${p().native?'Local repository':'Sample mode'}</span>`;
   if(region&&focus.dataset.action) region.querySelector(`[data-action="${CSS.escape(focus.dataset.action)}"]`)?.focus({preventScroll:true});
   revealSelectedTab($('project-tabs'));
 }
@@ -2947,15 +2932,6 @@ function popItem(id,label,glyph,disabled=false,shortcut='') {
     ${glyph?icon(glyph,'sm'):''}<span>${esc(label)}</span>${shortcut?`<kbd aria-hidden="true">${shortcut}</kbd>`:''}</button>`;
 }
 
-function themeMenuItems() {
-  return Object.entries(themeModes).map(([mode,{label,glyph}])=>{
-    const checked=state.theme===mode;
-    return `<button type="button" class="pop-item ${checked?'current':''}" data-action="theme:${mode}"
-      role="menuitemradio" aria-checked="${checked}" tabindex="-1">${icon(glyph,'sm')}<span>${label}</span>
-      <span class="spacer"></span><span class="menu-mark">${checked?icon('check','sm'):''}</span></button>`;
-  }).join('');
-}
-
 const popSeparator='<div class="pop-sep" role="separator"></div>';
 const openDiffItem=['diff-window','Open diff in floating window','popout'];
 
@@ -3193,8 +3169,7 @@ function positionMenu(anchor, point) {
     const space=Math.max(rect.top-10,window.innerHeight-y-6);
     menu.style.setProperty('--file-menu-space',space+'px');
   }
-  const leftEdge=activeMenu?.key==='theme-menu'&&rect?rect.right-menu.offsetWidth:x;
-  const left=clampSize(leftEdge,6,window.innerWidth-menu.offsetWidth-6);
+  const left=clampSize(x,6,window.innerWidth-menu.offsetWidth-6);
   const below=window.innerHeight-menu.offsetHeight-6;
   const above=rect?rect.top-menu.offsetHeight-4:0;
   const top=clampSize(y>below&&above>=6?above:y,6,below);
@@ -3264,10 +3239,10 @@ function openMenu(key,anchor,html,search=false,point) {
   if(activeMenu?.key===key&&activeMenu?.anchor===anchor&&!point) {closeMenu(true);return;}
   closeMenu();
   const menu=$('popover');
-  const diffFiles=key==='diff-files', themeMenu=key==='theme-menu';
+  const diffFiles=key==='diff-files';
   menu.className='popover '+(point?'context-menu':diffFiles?'diff-file-menu':search?'project-menu':'');
   menu.innerHTML=html;
-  menu.setAttribute('aria-label',point?key+' actions':diffFiles?'Diff files':themeMenu?'Theme':key==='brand'?'Gitroom':
+  menu.setAttribute('aria-label',point?key+' actions':diffFiles?'Diff files':key==='brand'?'Gitroom':
     key==='projects'?'Project history':key==='quick-branches'?'Quick branch actions':key==='search-history'?'Search history':'Actions');
   if(search) menu.removeAttribute('role');
   else {
@@ -3282,7 +3257,7 @@ function openMenu(key,anchor,html,search=false,point) {
   menu.hidden=false;
   menu.scrollTo({top:0,behavior:'instant'});
   positionMenu(anchor,point);
-  if(diffFiles||themeMenu) menu.querySelector('[aria-checked=true]')?.focus();
+  if(diffFiles) menu.querySelector('[aria-checked=true]')?.focus();
   else menu.querySelector('input,button:not(:disabled)')?.focus({preventScroll:true});
 }
 
@@ -3721,7 +3696,6 @@ function runAction(action,source,clickCount=0,modifiers) {
   const colon=action.indexOf(':'), key=colon<0?action:action.slice(0,colon), value=colon<0?'':action.slice(colon+1);
   const inMenu=$('popover').contains(source||null);
   if(key==='diff-files') {openMenu(key,source,diffFileMenu());return;}
-  if(key==='theme-menu') {openMenu(key,source,themeMenuItems());return;}
   if(key==='branch-options') {openMenu(key,source,branchOptions());return;}
   if(key==='search-history') {openMenu(key,source,searchHistoryMenu());return;}
   if(key==='checkout-picker') {openMenu('quick-branches',activeMenu?.anchor,branchMenu());return;}
@@ -3731,8 +3705,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
       popItem('projects','Recent projects…','history')+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
-      (native.active?popSeparator+popItem('window-close-settings','Window close behavior…','settings'):'')+
-      popSeparator+`<div role="group" aria-label="Theme"><div class="pop-heading" aria-hidden="true">Theme</div>${themeMenuItems()}</div>`);
+      popSeparator+popItem('settings','Settings…','settings'));
     else if(key==='filter') openMenu(action,source,optionsFor(value).map(option=>
       popItem('set-filter:'+value+':'+option,option&&option!=='all'?filterLabel(value,option):'Any '+value,state[value]===option?'check':'')).join('')+
       (value==='branch'?popSeparator+popItem('branch-expression','Branch expression…','branch'):''));
@@ -3744,11 +3717,11 @@ function runAction(action,source,clickCount=0,modifiers) {
   if(p().native&&advanced.handle(key,value)) return;
   if(p().native&&sampleActions.has(key)) {toast('Available in Sample mode');return;}
   switch(key) {
-    case 'window-close-settings':void native.configureWindowClose().catch(cause=>toast(String(cause)));return;
     case 'load-log-page':void loadNativePage();return;
-    case 'theme':
-      if(!Object.hasOwn(themeModes,value)) return;
-      state.theme=value;applyThemeMode(state.theme);renderThemeButton();saveProjects();return;
+    case 'settings':
+      if(native.active) void native.openSettings().catch(cause=>toast(String(cause)));
+      else openSampleSettings(currentThemeMode(),historyKey,applyThemeMode);
+      return;
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
     case 'open-in-explorer':void openProjectInExplorer(value);return;
@@ -4302,7 +4275,7 @@ document.addEventListener('keydown',event=>{
     if(state.compactPanel) {togglePanel(state.compactPanel);return;}
   }
   if(activeMenu) {
-    if((activeMenu.point||['diff-files','theme-menu'].includes(activeMenu.key))&&key==='Tab') {closeMenu(true);return;}
+    if((activeMenu.point||activeMenu.key==='diff-files')&&key==='Tab') {closeMenu(true);return;}
     if(['ArrowUp','ArrowDown'].includes(key)&&!target.matches('input')) {
       event.preventDefault();
       const buttons=[...$('popover').querySelectorAll('button:not(:disabled)')], index=buttons.indexOf(target), step=key==='ArrowUp'?-1:1;
@@ -4311,7 +4284,7 @@ document.addEventListener('keydown',event=>{
     if(key==='ArrowDown'&&target.id==='project-search') {event.preventDefault();$('popover').querySelector('button')?.focus();}
     return;
   }
-  if(target.matches('.diff-file-button,.theme-button,.brand,#branch-options,[data-action="search-history"]')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&['ArrowUp','ArrowDown'].includes(key)) {
+  if(target.matches('.diff-file-button,.brand,#branch-options,[data-action="search-history"]')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&['ArrowUp','ArrowDown'].includes(key)) {
     event.preventDefault();runAction(target.dataset.action,target);return;
   }
   if(target.id==='console-input'&&['ArrowUp','ArrowDown'].includes(key)) {
@@ -4727,10 +4700,7 @@ async function openProjectInExplorer(id) {
 
 export async function initializeWorkspace(preferences) {
   loadProjects(preferences);
-  applyThemeMode(state.theme);
-  systemColorScheme.addEventListener('change',()=>{
-    if(state.theme==='system') applyThemeMode(state.theme);
-  });
+  if(!native.active) applyThemeMode(currentThemeMode());
   if(!native.active) for(const project of projects) project.repo??=sampleRepository(project);
   renderChrome();
   renderWorkspace();

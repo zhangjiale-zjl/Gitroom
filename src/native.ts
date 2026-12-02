@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
+import type { ThemeMode } from './theme';
 
 export type Project = { id: string; name: string; path: string };
 export type File = [kind: string, path: string, added: number, removed: number];
@@ -20,7 +21,7 @@ export type Commit = { oid: string; message: string; body: string; author: strin
 type Page = { rows: Commit[]; more: boolean; nextOffset: number };
 export type Output = { stream: 'command' | 'stdout' | 'stderr' | 'exit'; text: string; exit: number | null };
 export type ClosePreferences = { action: 'background' | 'quit'; remember: boolean };
-export type CloseDialogRequest = {
+export type WindowDialogRequest = {
   id: number; purpose: 'close' | 'settings'; preferences: ClosePreferences; error: string | null;
 };
 
@@ -50,13 +51,14 @@ export type Action =
 
 export const native = {
   active: isTauri(),
-  configureWindowClose: () => invoke<void>('configure_window_close'),
-  pendingWindowClose: () => invoke<CloseDialogRequest | null>('pending_window_close'),
-  onWindowCloseDialog: (show: (dialog: CloseDialogRequest) => void) =>
-    listen<CloseDialogRequest>('window-close-dialog', ({ payload }) => show(payload),
+  openSettings: () => invoke<void>('open_settings'),
+  pendingWindowDialog: () => invoke<WindowDialogRequest | null>('pending_window_dialog'),
+  onWindowDialog: (show: (dialog: WindowDialogRequest) => void) =>
+    listen<WindowDialogRequest>('window-dialog', ({ payload }) => show(payload),
       { target: { kind: 'WebviewWindow', label: 'main' } }),
-  answerWindowClose: (id: number, preferences: ClosePreferences | null) =>
-    invoke<void>('answer_window_close', { id, preferences }),
+  answerWindowDialog: (id: number, preferences: ClosePreferences | null, keepOpen = false) =>
+    invoke<void>('answer_window_dialog', { id, preferences, keepOpen }),
+  saveTheme: (theme: ThemeMode) => invoke<void>('save_preferences', { theme }),
   chooseFolder: () => open({ directory: true, multiple: false }),
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),

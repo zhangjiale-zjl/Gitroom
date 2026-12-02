@@ -9,7 +9,6 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
     time::Duration,
@@ -294,46 +293,76 @@ fn preference_path(app: &AppHandle) -> Result<PathBuf> {
     Ok(data_directory(app)?.join("workspaces.json"))
 }
 
-#[tauri::command]
-async fn load_preferences(app: AppHandle) -> Result<Option<Value>> {
-    blocking(move || match fs::read(preference_path(&app)?) {
+fn read_preferences(path: &Path) -> Result<Option<Value>> {
+    match fs::read(path) {
         Ok(bytes) => {
-            let document: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-            Ok((document.get("version").and_then(Value::as_u64) == Some(1))
-                .then(|| document["state"].clone()))
+            let mut document: Value =
+                serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+            Ok(
+                if document.get("version").and_then(Value::as_u64) == Some(1) {
+                    document.get_mut("state").map(Value::take)
+                } else {
+                    None
+                },
+            )
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
-    })
-    .await
+    }
 }
 
 #[tauri::command]
-async fn save_preferences(app: AppHandle, preferences: Value) -> Result<()> {
+async fn load_preferences(app: AppHandle) -> Result<Option<Value>> {
+    blocking(move || read_preferences(&preference_path(&app)?)).await
+}
+
+#[derive(serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+#[tauri::command]
+async fn save_preferences(
+    app: AppHandle,
+    preferences: Option<serde_json::Map<String, Value>>,
+    theme: Option<ThemeMode>,
+) -> Result<()> {
     blocking(move || {
         let path = preference_path(&app)?;
         let desktop = app.state::<Desktop>();
         let _guard = desktop.prefs.lock().map_err(|err| err.to_string())?;
-        fs::create_dir_all(path.parent().expect("app data directory"))
-            .map_err(|err| err.to_string())?;
-        let temporary = path.with_extension("json.tmp");
-        let result = (|| {
-            let mut file = fs::File::create(&temporary).map_err(|err| err.to_string())?;
-            serde_json::to_writer(
-                &mut file,
-                &serde_json::json!({ "version": 1, "state": preferences }),
-            )
-            .map_err(|err| err.to_string())?;
-            file.flush()
-                .and_then(|_| file.sync_all())
-                .map_err(|err| err.to_string())?;
-            drop(file);
-            fs::rename(&temporary, &path).map_err(|err| err.to_string())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
+        let mut previous = match read_preferences(&path)? {
+            Some(Value::Object(state)) => state,
+            _ => serde_json::Map::new(),
+        };
+        // Delayed workspace snapshots and Settings own different parts of this document.
+        let mut state = if let Some(mut snapshot) = preferences {
+            if let Some(Value::String(mode)) = previous.remove("theme") {
+                if matches!(mode.as_str(), "system" | "light" | "dark") {
+                    snapshot.insert("theme".into(), Value::String(mode));
+                }
+            }
+            snapshot
+        } else {
+            previous
+        };
+        if let Some(mode) = theme {
+            state.insert("theme".into(), serde_json::json!(mode));
         }
-        result
+        let directory = path.parent().expect("app data directory");
+        fs::create_dir_all(directory).map_err(|err| err.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|err| err.to_string())?;
+        serde_json::to_writer(
+            &mut file,
+            &serde_json::json!({ "version": 1, "state": state }),
+        )
+        .map_err(|err| err.to_string())?;
+        file.as_file().sync_all().map_err(|err| err.to_string())?;
+        file.persist(path).map_err(|err| err.error.to_string())?;
+        Ok(())
     })
     .await
 }
@@ -358,9 +387,9 @@ pub fn run() {
             crate::terminal::terminal_control,
             load_preferences,
             save_preferences,
-            crate::window_close::native::configure_window_close,
-            crate::window_close::native::pending_window_close,
-            crate::window_close::native::answer_window_close,
+            crate::window_close::native::open_settings,
+            crate::window_close::native::pending_window_dialog,
+            crate::window_close::native::answer_window_dialog,
         ])
         .run(tauri::generate_context!())
         .expect("Gitroom desktop could not start");

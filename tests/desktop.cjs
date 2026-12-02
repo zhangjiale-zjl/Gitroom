@@ -207,13 +207,21 @@ async function run() {
     await call('Page.bringToFront');
     const closeDialog = '.window-close-dialog[open]';
     const closeFile = path.join(appData, 'window-close.json');
-    await click('.launcher-close-settings');
-    await waitText(closeDialog + ' h2', 'Window close behavior');
-    await until(() => evaluate('document.activeElement.value === "background"'), 'initial focus on the background option');
-    await click(closeDialog + ' input[value=quit]');
-    await click(closeDialog + ' input[type=checkbox]');
-    await click(closeDialog + ' button[type=submit]');
-    await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'saved settings');
+    const settings = '#settings-dialog[open]';
+    const page = id => settings + ' [data-page="' + id + '"]';
+    const option = value => settings + ' input[value="' + value + '"]';
+    const settingsClosed = () => until(() => evaluate('!document.querySelector("#settings-dialog[open]")'), 'closed settings');
+    const readClose = () => JSON.parse(fs.readFileSync(closeFile,'utf8'));
+    await click('.launcher-settings');
+    await waitText('#settings-heading', 'Appearance');
+    assert.equal(await evaluate('document.querySelector("#settings-dialog [name=theme]:checked").value'), 'system');
+    assert.ok(await evaluate('document.querySelector("#settings-dialog [data-apply]").disabled'));
+    await click(page('system'));
+    assert.equal(await evaluate('document.querySelector("#settings-dialog [name=remember]").checked'), false);
+    await click(option('quit'));
+    await click(page('appearance'));
+    await click(settings + ' [data-ok]');
+    await settingsClosed();
     assert.deepEqual(JSON.parse(fs.readFileSync(closeFile, 'utf8')), {action:'quit',remember:false});
     await checkLauncher();
 
@@ -235,6 +243,14 @@ async function run() {
     assert.deepEqual(readPrefs().pin, []);
     assert.equal(readPrefs().project, null);
     assert.ok(!('custom' in readPrefs()) && !('repositories' in readPrefs()));
+    await click('.launcher-settings');
+    await click(option('light'));
+    await click(settings + ' [data-apply]');
+    await until(() => evaluate('document.documentElement.dataset.theme === "light" && document.querySelector("#settings-dialog [data-apply]").disabled'), 'applied launcher theme');
+    await click(option('dark'));
+    await click(settings + ' footer [data-dismiss]');
+    await settingsClosed();
+    assert.equal(readPrefs().theme,'light');
 
     await click('.repository-launcher [aria-expanded]');
     const pathInput = '.repository-launcher input';
@@ -249,6 +265,8 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+    assert.equal(await evaluate('document.documentElement.dataset.themeMode'),'light');
+    assert.equal(readPrefs().theme,'light');
     async function checkTitlebar() {
       const layout = await evaluate(`(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
@@ -293,18 +311,52 @@ async function run() {
     await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'project close cancelled');
     console.log('PASS single-row project title bar at normal and minimum widths, drag-region double-click, window controls and Ctrl+K');
     await click('.brand');
-    await click('[data-action="window-close-settings"]');
-    await waitText(closeDialog + ' h2', 'Window close behavior');
-    await until(() => evaluate('document.activeElement.value === "quit"'), 'initial focus on the saved quit option');
-    assert.equal(await evaluate('document.querySelector(".close-remember input").checked'), false);
-    await click(closeDialog + ' input[value=background]');
-    await click(closeDialog + ' input[type=checkbox]');
+    assert.equal(await evaluate('document.querySelectorAll("#popover [data-action^=\'theme:\'],#theme-button").length'),0);
+    await click('[data-action="settings"]');
+    await waitText('#settings-heading','Appearance');
+    await click(settings + ' .settings-group');
+    assert.equal(await evaluate('document.querySelector("#settings-pages").hidden'),true);
+    await click(settings + ' .settings-group');
+    await click(option('dark'));
+    await click(settings + ' input[type=search]');
+    await call('Input.insertText',{text:'quit'});
+    await waitText('#settings-heading','System Settings');
+    assert.equal(await evaluate('document.querySelector("#settings-dialog [name=close-action]:checked").value'),'quit');
+    await click(option('background'));
+    await click(settings + ' [name=remember]');
+    // Refuse the second write in this isolated profile, then retry the remaining change.
+    const backup = closeFile + '.saved';
+    fs.renameSync(closeFile,backup);
+    fs.mkdirSync(closeFile);
+    try {
+      await click(settings + ' [data-apply]');
+      await waitText(settings + ' [role=alert]','Could not save the close preference');
+      assert.equal(readPrefs().theme,'dark');
+      assert.equal(await evaluate('document.querySelector("#settings-dialog [data-apply]").disabled'),false);
+    } finally {
+      fs.rmdirSync(closeFile);
+      fs.renameSync(backup,closeFile);
+    }
+    await click(settings + ' [data-apply]');
+    await until(() => readClose().action === 'background' && readClose().remember && readPrefs().theme === 'dark','applied both settings');
+    await until(() => evaluate('document.querySelector("#settings-dialog [data-apply]").disabled'), 'settings remain open after Apply');
+    await click(option('quit'));
     for (const type of ['keyDown','keyUp']) {
       await call('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     }
-    await until(() => evaluate('!document.querySelector(".window-close-dialog[open]")'), 'cancelled settings');
-    assert.deepEqual(JSON.parse(fs.readFileSync(closeFile, 'utf8')), {action:'quit',remember:false});
-    console.log('PASS launcher and project close settings, saved selection, initial keyboard focus and Escape cancellation');
+    await settingsClosed();
+    assert.deepEqual(readClose(), {action:'background',remember:true});
+    await click('.brand');
+    await click('[data-action="settings"]');
+    await waitText('#settings-heading','Appearance');
+    assert.equal(await evaluate('document.querySelector("#settings-dialog [name=theme]:checked").value'),'dark');
+    await click(page('system'));
+    await click(option('quit'));
+    await click(settings + ' [name=remember]');
+    await click(settings + ' [data-ok]');
+    await settingsClosed();
+    assert.deepEqual(readClose(), {action:'quit',remember:false});
+    console.log('PASS hierarchical Settings, search, preserved project history and themes, cross-page Apply, OK and cancellation');
 
     async function assertChangedFiles(expected) {
       await until(() => evaluate('document.querySelectorAll("#commit-files .file-row").length === ' +
@@ -828,6 +880,11 @@ async function run() {
 
       if (!(await evaluate('!!document.querySelector("[data-action=terminal-new]")')))
         await click('#view-tools [data-action="console-toggle"]');
+      assert.ok(await evaluate(`(() => {
+        const drawer = document.querySelector('#console-drawer').getBoundingClientRect();
+        const status = document.querySelector('#status').getBoundingClientRect();
+        return drawer.height > 0 && Math.abs(drawer.bottom - status.top) <= 1 && Math.abs(status.bottom - innerHeight) <= 1;
+      })()`), 'Console fits above the status bar');
       await act('terminal-new');
       await waitText('.interactive-terminal .xterm-rows', '>');
       await evaluate('document.querySelector(".xterm-helper-textarea").focus()');

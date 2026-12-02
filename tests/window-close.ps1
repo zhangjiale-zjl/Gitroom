@@ -276,12 +276,17 @@ try {
     Wait-Launcher
     Close-Main
     Wait-Visible $false
-    Tray-Command ('Window close behavior' + [char]0x2026)
+    Tray-Command ('Settings' + [char]0x2026)
     Wait-Visible $true
+    Press-Button 'System Settings'
     Check-Dialog 'Run in background' $true
     Choose-Action 'Quit Gitroom'
     Toggle-Remember
-    Press-Button 'Save'
+    Press-Button 'Apply'
+    Check-Preference 'quit' $false
+    Close-Main
+    Check-Dialog 'Quit Gitroom' $false
+    Press-Button 'OK'
     Wait-DialogClosed
     Wait-Visible $true
     Check-Preference 'quit' $false

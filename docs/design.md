@@ -10,7 +10,7 @@ Windows 桌面版首次启动时显示仓库选择页。打开目录后生成工
 
 Windows 桌面版首次关闭主窗口时，在跟随工作台主题的对话框中预选 **Run in background**，并勾选 **Use this choice by default**。两个单选项分别对应收进系统托盘和退出 Gitroom。后台运行保留当前仓库和终端会话，单击托盘图标或选择 **Open Gitroom** 即可恢复。确认时将所选方式和复选框状态保存到用户应用数据目录的 `window-close.json`。勾选时后续关闭直接执行，取消勾选时下次关闭预选上次确认的方式并再次询问。
 
-Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window close behavior…**。**Save** 将设置应用于后续关闭。按 **Esc**、**Cancel** 或对话框右上角的 **×** 可放弃本次选择并返回工作台。托盘菜单中的 **Quit Gitroom** 始终直接退出。
+Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…** 打开同一设置窗口。左侧 **Appearance & Behavior** 下有 **Appearance** 和 **System Settings** 两页。前者选择主题，后者设置关闭窗口的方式与是否每次询问。可按名称或关键词筛选页面，切页时保留待应用的选择。**Apply** 应用并留在窗口，**OK** 应用并关闭，**Cancel**、**Esc** 和右上角的 **×** 放弃尚未应用的修改。托盘菜单中的 **Quit Gitroom** 直接退出应用。
 
 浏览器原型在 `Sample mode` 中提供 `relay-engine`、`orbit-dashboard`、`fjord-cli` 三个示例仓库。目录选择和路径输入可登记新项目，仓库操作、命令回显和远端计数更新都作用于示例数据。项目历史、打开的项目、仓库状态、分支树布局与收藏、面板尺寸、Log 列布局、搜索历史、Changed files 分组和主题偏好保存在浏览器 `localStorage` 中。实际仓库读写、远端通信和 Git Hooks 由桌面版负责。
 
@@ -18,9 +18,9 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window cl
 
 | 区域 | 当前原型行为 |
 | --- | --- |
-| 顶栏 · 项目 | Gitroom 品牌菜单提供目录登记、历史、收藏和 Theme 分组。Theme 分组列出 System / Light / Dark，并用勾选标明当前模式。单击项目标签卡可切换项目。桌面版在任一标签的右键菜单提供 `Open in File Explorer`，按该标签的工作树根目录打开文件资源管理器。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭项目。最后一个项目标签卡始终保留。徽标统计含未提交改动的文件数。加号打开可搜索的历史项目和登记入口。 |
+| 顶栏 · 项目 | Gitroom 品牌菜单提供目录登记、历史、收藏和 Settings… 入口。单击项目标签卡可切换项目。桌面版在任一标签的右键菜单提供 `Open in File Explorer`，按该标签的工作树根目录打开文件资源管理器。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭项目。最后一个项目标签卡始终保留。徽标统计含未提交改动的文件数。加号打开可搜索的历史项目和登记入口。 |
 | 顶栏 · Git | 分支胶囊显示当前分支与 Ahead/Behind，Detached HEAD 时显示 `detached <hash>`。分支菜单可 Checkout 或新建并切换。Fetch 刷新示例远端引用，Pull 集成示例入站提交并清零 Behind，Push 回显推送结果并清零 Ahead。Pull 和 Push 需要当前分支。同步操作使用当前分支的上游，默认选择 `origin` 或首个已配置的远端。 |
-| 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。最右侧的主题按钮显示当前模式名，并用显示器、太阳、月亮分别表示 System、Light、Dark。按钮打开三项选择菜单。 |
+| 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。 |
 | Log | 左侧 Branches 按引用类型和目录显示分支和入站、出站计数，竖向工具条作用于所选树节点。中间提供 `Text or hash` 搜索、分支及范围筛选、作者、日期和路径筛选，支持日期或拓扑排序、合并筛选和线性折叠。右侧 Inspector 上方是 Changed files，下方是 Commit details。单击文件展开底部 Diff。 |
 | 布局 | Log 的 Branches 停靠在 CSS Grid 左侧，收起后保留 28px 的 `> Branches` 竖条。展开或收起会重排中间的 Commit 列表与 Diff。视口宽度大于 480px 时 Inspector 停靠在右侧，面板分隔线可拖动或聚焦后用方向键调节。在 481–840px 范围内，中栏最少保留 190px。480px 及以下，Log 的 Inspector 和其他视图的侧栏使用浮层抽屉。Log 的列标题可拖动重排，列边界可调宽。 |
 | Changes | 左侧按 Staged / Unstaged 分组，可以批量暂存或取消。部分暂存文件同时出现在两组，Diff 按所选分组展示 HEAD → Index 或 Index → Working tree。Stage file、Unstage file、Discard 与文件状态位于同一个 Diff 工具栏。每个 Hunk 标题有独立的暂存操作。 |
@@ -29,8 +29,8 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window cl
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |
 | Worktrees | 左侧列出 Current / Linked 工作树、分支和路径，提供创建与 Prune。右侧显示路径、分支、工作区和锁定状态，提供 Open as project、Lock / Unlock、Remove 和 Submodules。 |
 | Console | 底部抽屉默认收起，支持拖动调高。每个项目在当前浏览器会话中维护独立的 Console 标签卡、输出和输入历史。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭会话，新会话复用最小可用编号。输入 `help`、`clear`、`git status`、`git branch [-a]`、`git log [--oneline]`、`git diff [--staged]` 后即时回显。UI 操作写入活跃会话，命令失败展示退出状态。 |
-| 主题偏好 | 默认 System，跟随系统浅色或深色偏好实时更新。Light 和 Dark 固定配色。三个入口共用应用级主题偏好，在 `gitroom-prototype:projects` 的 `theme` 字段保存 `system`、`light` 或 `dark`，刷新后恢复。 |
-| 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题菜单同时用文字、勾选和 `aria-checked` 表达当前模式。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
+| 设置与主题 | 在 Settings → Appearance & Behavior → Appearance 选择 System、Light 或 Dark。默认 System 实时跟随系统，Light 和 Dark 固定配色。桌面端在 `workspaces.json` 的 `state.theme` 保存主题。浏览器原型在 `gitroom-prototype:projects` 的 `theme` 字段保存主题，在 `gitroom-prototype:window-close` 保存 System Settings 页的示例退出偏好。 |
+| 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题选项提供配色预览、文字和原生单选状态。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
 
 ### 主题与视觉
 
@@ -44,7 +44,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单均提供 **Window cl
 
 分隔线、悬停和选中态使用当前主题的中性色。Ref 用灰色区分 HEAD 与普通引用，Tag 使用暖色。Diff 用增删符号、整行底色和行内高亮表达差异，语法色与图谱线条随画布配色切换。
 
-`<html>` 的 `data-theme-mode` 标记所选模式，`data-theme` 标记实际配色。页面同步更新 CSS 的 `color-scheme` 与同名 `meta`，原生滚动条和下拉选框也使用当前配色。System 监听 `prefers-color-scheme` 的变化，状态栏持续显示 System。
+`<html>` 的 `data-theme-mode` 标记所选模式，`data-theme` 标记实际配色。页面同步更新 CSS 的 `color-scheme` 与同名 `meta`，原生滚动条和下拉选框也使用当前配色。System 监听 `prefers-color-scheme` 的变化，设置页保留 System 选中状态。
 
 ### 分支树与远端
 
@@ -170,7 +170,7 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 | Changes | `↑ / ↓` 移动文件，`Space` 暂存或取消暂存选中文件，`Ctrl+Enter` 提交。 |
 | Console 输入 | `Enter` 执行，`↑ / ↓` 取回历史命令，回到最新位置时恢复草稿。 |
 | Diff 文件菜单 | 在文件按钮上按 `↑ / ↓`、`Enter` 或 `Space` 打开菜单。`↑ / ↓` 移动选项，`Enter` 选择，`Esc` 关闭。选择或取消时焦点回到文件按钮。 |
-| 主题菜单 | 在状态栏主题按钮或 Gitroom 品牌按钮上按 `↑ / ↓`、`Enter` 或 `Space` 打开。`↑ / ↓` 移动选项，`Enter` 选择，`Esc` 关闭。选择或关闭后焦点回到入口。 |
+| 设置 | 方向键浏览分类，左、右键收起或展开分类。Tab 移动焦点，方向键切换单选项，Esc 放弃尚未应用的修改并关闭。 |
 | Tab 栏 | `← / →` 切换同组 Tab，`Home / End` 跳到首尾。 |
 
 文本输入、下拉选择和 Console 历史使用自身的键盘操作。`Ctrl+Enter` 在 Changes 提交框中可用，全局面板快捷键也可从普通文本框启动。
@@ -223,9 +223,9 @@ V1 的 Console 是 Git 命令日志。后端以操作 ID、工作区 ID、会话
 7. 在 Worktrees 选择 Current 和 Linked，核对状态及 Submodules。新建工作树，验证 Lock、Unlock、Remove、Prune 以及 Open as project。
 8. 通过导航、状态栏和 `Ctrl+~` 展开或收起 Console，调整高度。打开 Console 1、2、3，以鼠标中键关闭 2，再新建会话，确认编号复用 2。用关闭按钮关闭另一个会话。运行 `git status`、`git branch`、`git log`、`git diff`、`help` 和 `clear`，检查历史回调与项目间会话隔离。
 9. 用 `1–4` 切换四个一级视图。在搜索框中键入数字，核对数字进入查询且当前视图保持选中。
-10. 在没有已保存主题的浏览器会话打开 HTML，确认状态栏显示 System。用 Playwright 的 `page.emulateMedia({ colorScheme: 'light' })` 和 `page.emulateMedia({ colorScheme: 'dark' })` 交替模拟系统偏好，确认无需刷新即可切换画布、`data-theme`、CSS 与 `meta` 的 `color-scheme`，且 `data-theme-mode` 保持 `system`。
-11. 依次从状态栏选 Light、从 Gitroom 品牌菜单选 Dark，再从状态栏选 System。每次刷新核对模式、状态栏图标和两个菜单的勾选。检查 `gitroom-prototype:projects` 的 `theme` 与所选模式一致。手动模式下切换系统偏好，核对页面配色继续使用指定主题。
-12. 在两套配色下检查 Log 图谱、Ref、Diff 增删与行内差异、主按钮、浮窗、下拉选框、文本区和 Console。用方向键、Enter、Esc 检查主题菜单的勾选、焦点和返回行为。提取内联脚本执行 `node --check`，从文件 URL 验证以上路径，确认浏览器 Console 无错误且无未捕获异常。
+10. 在新的浏览器会话打开 Settings，确认 Appearance 预选 System。分别模拟浅色和深色系统偏好，核对画布、`data-theme` 和 `color-scheme` 实时更新，`data-theme-mode` 保持 `system`。
+11. 在 Appearance 选择 Light 后点 Apply，选择 Dark 后点 Cancel，核对仍为 Light。重新打开设置，用 OK 保存 Dark，刷新核对选中模式与 `gitroom-prototype:projects` 中的 `theme` 一致。
+12. 在两套配色下检查 Log、Ref、Diff、设置窗口和 Console。用键盘检查分类导航、单选状态与取消后的焦点。从文件 URL 验证设置页可用且浏览器控制台无未捕获异常。
 13. 调整 Log 嵌入 Diff 的高度，单击 `Collapse diff`，确认只显示单行工具栏，代码区和调高分隔线隐藏，Commit 列表增高。用 `Expand diff` 恢复到原高度。再次折叠并切换项目，确认折叠状态各自保留。单击右侧文件确认对应的 Diff 展开。
 14. 打开浮窗并调整尺寸，单击 `Collapse floating diff`，确认仅显示标题栏且可以拖动。使用 `Expand floating diff` 恢复原尺寸。分别在原生全屏和最大化状态下执行折叠，确认浮窗恢复并收起为标题栏。
 15. 分别进入原生全屏和最大化，在标题栏空白处按住鼠标并拖动达到 5 像素，确认浮窗恢复原尺寸、标题栏锚定鼠标，并可在松开前继续移动。拖动中按 `Esc` 检查位置恢复。双击标题栏检查最大化与还原，从文件 URL 验证控制台错误和未捕获异常均为 0。

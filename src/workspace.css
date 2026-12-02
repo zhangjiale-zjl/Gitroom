@@ -87,7 +87,7 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .repository-launcher .btn {min-height: 32px; padding-inline: 12px}
 .repository-launcher form {display: grid; gap: 10px; margin-top: 16px}
 .repository-launcher form button {justify-self: start}
-.repository-launcher .launcher-close-settings {margin-top: 18px; padding-inline: 0}
+.repository-launcher .launcher-settings {margin-top: 18px; padding-inline: 0}
 .launcher-recent {max-height: 40vh; margin-top: 24px; overflow: auto}
 .launcher-recent h2 {margin: 0 0 6px; color: var(--muted); font-size: 12px}
 .app {display: grid; grid-template-rows: 36px minmax(0,1fr) auto 25px; height: 100%}
@@ -125,11 +125,9 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .tab {display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 11px; border-bottom: 2px solid transparent; color: var(--muted); white-space: nowrap}
 .tab:hover {background: var(--hover)}
 .tab[aria-selected=true] {border-color: var(--focus); color: var(--active-text); background: var(--selected)}
-.statusbar {grid-row: 5; gap: 9px; padding: 0 12px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 11px}
+.statusbar {grid-row: -2 / -1; gap: 9px; padding: 0 12px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 11px}
 .statusbar button, .status-item {display: flex; align-items: center; gap: 5px; white-space: nowrap}
 .statusbar .dot {width: 6px; height: 6px; border-radius: 50%; background: var(--muted)}
-.theme-button {min-height: 19px; padding: 0 5px; border-radius: 4px; color: var(--muted)}
-.theme-button:hover {background: var(--hover); color: var(--text)}
 .workspace-shell {display: grid; min-height: 0; min-width: 0}
 .workspace {display: grid; min-height: 0; min-width: 0; overflow: hidden; position: relative}
 .resizable-workspace {--default-left: 208px; --default-right: 294px; grid-template-columns: var(--panel-left,0px) minmax(0,1fr) var(--panel-right,0px)}
@@ -350,7 +348,7 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .facts {display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: baseline; gap: 12px 16px; padding: 1px 14px; margin: 16px 0}
 .facts dt {color: var(--quiet)}
 .facts dd {margin: 0; overflow-wrap: anywhere}
-.console-drawer {grid-row: 4; height: var(--console-height,220px); max-height: 62dvh; overflow: hidden; background: var(--canvas); border-top: 1px solid var(--line)}
+.console-drawer {grid-row: -3 / -2; height: var(--console-height,220px); max-height: 62dvh; overflow: hidden; background: var(--canvas); border-top: 1px solid var(--line)}
 .console-bar, .console-form, .console-tabs, .console-tab, .console-tab-select {display: flex; align-items: center; min-width: 0}
 .console-bar {padding: 0 9px 4px; gap: 5px; min-height: 32px; flex: none; background: var(--chrome)}
 .console-tabs {gap: 3px; overflow: auto}

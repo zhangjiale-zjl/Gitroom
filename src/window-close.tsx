@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { native, type CloseDialogRequest, type ClosePreferences } from './native';
+import { native, type WindowDialogRequest, type ClosePreferences } from './native';
+import { currentThemeMode, applyThemeMode } from './theme';
+import { openSettingsDialog } from './settings-view';
 
-function CloseDialog({ request, onDone }: { request: CloseDialogRequest; onDone: () => void }) {
+function CloseDialog({ request, onDone }: { request: WindowDialogRequest; onDone: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [preferences, setPreferences] = useState(request.preferences);
   const [error, setError] = useState(request.error);
-  const settings = request.purpose === 'settings';
 
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -21,7 +22,7 @@ function CloseDialog({ request, onDone }: { request: CloseDialogRequest; onDone:
     submitting.current = true;
     setBusy(true);
     try {
-      await native.answerWindowClose(request.id, choice);
+      await native.answerWindowDialog(request.id, choice);
       onDone();
     } catch (cause) {
       setError(String(cause));
@@ -35,7 +36,7 @@ function CloseDialog({ request, onDone }: { request: CloseDialogRequest; onDone:
     onCancel={event => { event.preventDefault(); void answer(null); }}>
     <form onSubmit={event => { event.preventDefault(); void answer(preferences); }}>
       <header className="window-close-head">
-        <h2 id="window-close-title">{settings ? 'Window close behavior' : 'Close Gitroom'}</h2>
+        <h2 id="window-close-title">Close Gitroom</h2>
         <button type="button" className="icon-btn" aria-label="Dismiss" disabled={busy} onClick={() => void answer(null)}>
           <svg className="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
@@ -60,34 +61,46 @@ function CloseDialog({ request, onDone }: { request: CloseDialogRequest; onDone:
           Use this choice by default
         </label>
         <small className="close-remember-hint" id="close-remember-hint">
-          {settings ? 'Clear to ask each time you close the window.' : 'Change this later in Gitroom → Window close behavior.'}
+          Change this later in Settings → Appearance &amp; Behavior → System Settings.
         </small>
         {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <footer className="dialog-foot window-close-foot">
         <button className="btn" type="button" disabled={busy} onClick={() => void answer(null)}>Cancel</button>
         <button className="btn primary" type="submit" disabled={busy}>
-          {settings ? 'Save' : preferences.action === 'quit' ? 'Quit Gitroom' : 'Hide to tray'}
+          {preferences.action === 'quit' ? 'Quit Gitroom' : 'Hide to tray'}
         </button>
       </footer>
     </form>
   </dialog>;
 }
 
-export function WindowClose() {
-  const [request, setRequest] = useState<CloseDialogRequest | null>(null);
+export function WindowDialogs() {
+  const [request, setRequest] = useState<WindowDialogRequest | null>(null);
   const lastShown = useRef(0);
   useEffect(() => {
     let active = true;
-    const show = (next: CloseDialogRequest | null) => {
+    let removeSettings: (() => void) | undefined;
+    const show = (next: WindowDialogRequest | null) => {
       if (active && next && next.id > lastShown.current) {
         lastShown.current = next.id;
-        setRequest(next);
+        removeSettings?.();
+        if (next.purpose === 'settings') {
+          setRequest(null);
+          removeSettings = openSettingsDialog({
+            theme: currentThemeMode(), closePreferences: next.preferences,
+            saveTheme: async mode => { await native.saveTheme(mode); applyThemeMode(mode); },
+            saveClose: choice => native.answerWindowDialog(next.id, choice, true),
+            dismiss: () => native.answerWindowDialog(next.id, null),
+          });
+        } else {
+          setRequest(next);
+        }
       }
     };
-    const subscription = native.onWindowCloseDialog(show);
-    void subscription.then(() => native.pendingWindowClose()).then(show).catch(console.error);
-    return () => { active = false; void subscription.then(unlisten => unlisten()); };
+    const subscription = native.onWindowDialog(show);
+    void subscription.then(() => native.pendingWindowDialog()).then(show).catch(console.error);
+    return () => { active = false; removeSettings?.(); void subscription.then(unlisten => unlisten()).catch(console.error); };
   }, []);
   return request && <CloseDialog key={request.id} request={request}
     onDone={() => setRequest(current => current?.id === request.id ? null : current)} />;

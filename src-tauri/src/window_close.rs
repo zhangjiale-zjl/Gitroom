@@ -91,7 +91,7 @@ pub(crate) mod native {
     }
 
     #[derive(Clone, Serialize)]
-    pub(crate) struct CloseDialog {
+    pub(crate) struct WindowDialog {
         id: u32,
         purpose: Purpose,
         preferences: ClosePreferences,
@@ -101,7 +101,7 @@ pub(crate) mod native {
     #[derive(Default)]
     pub(crate) struct Dialogs {
         sequence: u32,
-        pending: Option<CloseDialog>,
+        pending: Option<WindowDialog>,
     }
 
     fn restore(app: &AppHandle) {
@@ -127,7 +127,7 @@ pub(crate) mod native {
         }
         let menu = MenuBuilder::new(app)
             .text("tray-open", "Open Gitroom")
-            .text("tray-settings", "Window close behavior…")
+            .text("tray-settings", "Settings…")
             .separator()
             .text("tray-quit", QUIT)
             .build()
@@ -155,7 +155,7 @@ pub(crate) mod native {
                 "tray-settings" => {
                     restore(app);
                     if let Some(main) = app.get_webview_window("main") {
-                        if let Err(error) = configure_window_close(main) {
+                        if let Err(error) = open_settings(main) {
                             app.dialog().message(error).show(|_| {});
                         }
                     }
@@ -184,41 +184,45 @@ pub(crate) mod native {
             return Ok(());
         }
         dialogs.sequence += 1;
-        let request = CloseDialog {
+        let request = WindowDialog {
             id: dialogs.sequence,
             purpose,
-            preferences: preferences.unwrap_or_default(),
+            preferences: preferences.unwrap_or(ClosePreferences {
+                remember: purpose == Purpose::Close,
+                ..ClosePreferences::default()
+            }),
             error,
         };
         // Keep the request until answered, including when × is clicked before the webview subscribes.
         window
-            .emit_to(window.label(), "window-close-dialog", &request)
+            .emit_to(window.label(), "window-dialog", &request)
             .map_err(|err| err.to_string())?;
         dialogs.pending = Some(request);
         Ok(())
     }
 
     #[tauri::command]
-    pub(crate) fn configure_window_close(window: WebviewWindow) -> Result<(), String> {
+    pub(crate) fn open_settings(window: WebviewWindow) -> Result<(), String> {
         show_dialog(&window, Purpose::Settings, saved(&window), None)
     }
 
     #[tauri::command]
-    pub(crate) fn pending_window_close(
+    pub(crate) fn pending_window_dialog(
         state: State<'_, Mutex<Dialogs>>,
-    ) -> Result<Option<CloseDialog>, String> {
+    ) -> Result<Option<WindowDialog>, String> {
         Ok(state.lock().map_err(|err| err.to_string())?.pending.clone())
     }
 
     #[tauri::command]
-    pub(crate) fn answer_window_close(
+    pub(crate) fn answer_window_dialog(
         window: WebviewWindow,
         id: u32,
         preferences: Option<ClosePreferences>,
+        keep_open: bool,
     ) -> Result<(), String> {
         let state = window.state::<Mutex<Dialogs>>();
         let mut dialogs = state.lock().map_err(|err| err.to_string())?;
-        let Some(dialog) = dialogs.pending.as_ref().filter(|request| request.id == id) else {
+        let Some(dialog) = dialogs.pending.as_mut().filter(|request| request.id == id) else {
             return Ok(());
         };
         if let Some(preferences) = preferences {
@@ -229,6 +233,10 @@ pub(crate) mod native {
             preferences
                 .save(&data_directory(window.app_handle())?)
                 .map_err(|err| format!("Could not save the close preference. {err}"))?;
+            if !closing && keep_open {
+                dialog.preferences = preferences;
+                return Ok(());
+            }
             if closing {
                 match preferences.action {
                     CloseAction::Background => window

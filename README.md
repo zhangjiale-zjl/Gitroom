@@ -12,7 +12,7 @@
 
 首次点击主窗口右上角的 **×** 时，选择 **Run in background** 将窗口收进系统托盘，或选择 **Quit Gitroom** 结束应用。**Use this choice by default** 默认勾选，确认后，以后点击 **×** 会直接执行所选操作。取消勾选后，每次关闭都会询问，并预选上次确认的方式。
 
-要修改默认方式，打开左上角 **Gitroom → Window close behavior…**，调整后点击 **Save**。仓库选择页和托盘右键菜单也提供相同设置。单击托盘图标可恢复后台窗口。
+打开左上角 **Gitroom → Settings… → Appearance & Behavior**。在 **Appearance** 选择 System、Light 或 Dark 主题，在 **System Settings** 选择后台运行或退出，以及是否每次关闭时询问。**Apply** 应用修改，**OK** 保存并关闭。仓库选择页和托盘右键菜单也可打开同一设置窗口。单击托盘图标可恢复后台窗口。
 
 在 **Changes** 中选择未暂存文件，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
@@ -43,5 +43,7 @@ npm run tauri build -- --no-bundle
 ```
 
 Windows 发布程序的端到端验收使用真实 WebView2 窗口、系统托盘、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
+
+设置窗口的交互和样式分别在 `src/settings-view.js` 和 `src/settings.css` 中维护。`npm run build` 会将这两部分同步到单文件原型 `Gitroom.html`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

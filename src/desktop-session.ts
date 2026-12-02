@@ -1,4 +1,5 @@
 import type { Project } from './native';
+import type { ThemeMode } from './theme';
 
 export type DesktopSession = Record<string, unknown> & {
   nativeProjects: Project[];
@@ -6,7 +7,7 @@ export type DesktopSession = Record<string, unknown> & {
   open: string[];
   age: string[];
   pin: string[];
-  theme: 'system' | 'light' | 'dark';
+  theme: ThemeMode;
 };
 
 const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences'];
