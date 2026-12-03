@@ -386,7 +386,8 @@ async function run() {
     assert.deepEqual(readClose(), {action:'quit',remember:false});
     console.log('PASS hierarchical Settings, search, preserved project history and themes, cross-page Apply, OK and cancellation');
 
-    const menuAction = key => '#popover [data-action=' + JSON.stringify(key) + ']';
+    const actionSelector = key => '[data-action=' + JSON.stringify(key) + ']';
+    const menuAction = key => '#popover ' + actionSelector(key);
     const menuFolder = (name, scope = '') => '#popover ' + scope +
       '[data-action="menu-directory"][title=' + JSON.stringify(name) + ']';
     async function menuKey(key, windowsVirtualKeyCode) {
@@ -408,6 +409,10 @@ async function run() {
     await waitText('.branch-quick', 'docs/sub/z');
     await click('.branch-quick');
     assert.equal(await evaluate('document.activeElement.dataset.action'), 'checkout:docs/sub/z');
+    await click(menuAction('menu-directories:collapse'));
+    assert.equal(await evaluate('document.querySelectorAll("#popover .menu-directory[aria-expanded=true]").length'), 0);
+    await click(menuAction('menu-directories:expand'));
+    assert.equal(await evaluate('document.querySelectorAll("#popover .menu-directory[aria-expanded=false]").length'), 0);
     await click(menuAction('checkout:main'));
     await waitText('.branch-quick', 'main');
     await waitText('#tree-items [data-action="folder:tag::release/stable"]', 'stable');
@@ -462,6 +467,16 @@ async function run() {
     await assertChangedFiles(stats);
     await click('[data-action="file:commit:engine file.txt"]');
     await waitText('.diff-file-button', 'engine file.txt');
+    await click(actionSelector('file-directories:collapse'));
+    assert.equal(await evaluate('!!document.querySelector(\'[data-action="file:commit:docs/notes.txt"]\')'), false);
+    await waitText('.diff-file-button', 'engine file.txt');
+    await click(actionSelector('file-directories:expand'));
+    await assertChangedFiles(stats);
+    await click(actionSelector('file-directories:collapse'));
+    await click('#diff-dock [data-action="diff-files"]');
+    await click(menuAction('menu-directories:expand'));
+    await click('#popover [title="docs/notes.txt"]');
+    await waitText('#commit-files [data-action="file:commit:docs/notes.txt"].selected', 'notes.txt');
     await assertChangedFiles(stats);
     await click('[data-action="file:commit:renamed.txt"]');
     await waitText('#diff-dock-columns', 'No textual changes');
@@ -625,6 +640,17 @@ async function run() {
     const groupChanges = '[data-action="change-group"]';
     await checkLocalLines('index',nested,[1,0]);
     await checkLocalLines('working',nested,[1,0]);
+    await click(actionSelector('change-directories:collapse'));
+    await waitText(expanded('index','generated',false),'generated');
+    await waitText(expanded('working','generated',false),'generated');
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(directory('working','generated/nested'))}).length`),0);
+    await until(() => {
+      const collapsed = readPrefs().changesLayouts?.[current]?.collapsed;
+      return collapsed?.index.includes('generated/nested') && collapsed?.working.includes('generated/nested');
+    }, 'bulk collapse saved nested directories on both sides');
+    await click(actionSelector('change-directories:expand'));
+    await waitText(expanded('index','generated/nested',true),'nested');
+    await waitText(expanded('working','generated/nested',true),'nested');
     await click(expanded('index','generated/nested',true));
     assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(changeAction('file','index:' + nested))}))`),false);
     await checkLocalLines('working',nested,[1,0]);
@@ -632,10 +658,13 @@ async function run() {
     await click(groupChanges);
     await checkLocalLines('index',nested,[1,0]);
     await checkLocalLines('working',nested,[1,0]);
+    assert.equal(await evaluate('document.querySelectorAll(".directory-title .directory-buttons button:disabled").length'),2);
     await click(groupChanges);
     await until(() => {
       const layout = readPrefs().changesLayouts?.[current];
-      return layout?.groupFiles && layout.collapsed.index.includes('generated/nested') && layout.collapsed.working.includes('generated');
+      return layout?.groupFiles && layout.collapsed.index.includes('generated/nested') &&
+        !layout.collapsed.index.includes('generated') && layout.collapsed.working.includes('generated') &&
+        !layout.collapsed.working.includes('generated/nested');
     }, 'Changes directory state saved per stage and project');
     await reload();
     await waitText('#log-rows', 'Desktop fixture');
@@ -652,8 +681,11 @@ async function run() {
     await click('#diff-dock [data-action="diff-files"]');
     await click('#popover [title="generated/build-0000.cmake"]');
     await checkLocalLines('working','generated/build-0000.cmake',[16,0]);
-    console.log('PASS Changes groups by directory, preserves both sides across reload and expands ancestors on Diff navigation');
+    console.log('PASS Changes expands and collapses both sides, preserves directory state across reload and reveals the selected Diff file');
     async function verifyBranchControls() {
+      await click(actionSelector('branch-directories:collapse'));
+      assert.equal(await evaluate('document.querySelectorAll("#tree-items [aria-expanded=true]").length'),0);
+      await click(actionSelector('branch-directories:expand'));
       await click('#branch-favorites');
       await waitText('#tree-items', 'linked-alias');
 
@@ -744,7 +776,7 @@ async function run() {
       await act('tab:stash');
       const stashFolder = '.storage-files summary[title="docs"]';
       await exists(stashFolder);
-      await click(stashFolder);
+      await act('details-directories:collapse');
       assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), false);
       await click('#diff-dock [data-action="diff-files"]');
       await click('#popover [title="docs/notes.txt"]');
@@ -757,6 +789,10 @@ async function run() {
       await act('shelf-new');
       await exists('#dialog [name=name]');
       const nestedFile = '#dialog .path-details input[value="docs/notes.txt"]';
+      await exists(nestedFile);
+      await click('#dialog ' + actionSelector('details-directories:collapse'));
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(nestedFile)}).checked`),true);
+      await click('#dialog ' + actionSelector('details-directories:expand'));
       await exists(nestedFile);
       await field('name', 'Shelved engine');
       await evaluate(

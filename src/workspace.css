@@ -162,6 +162,11 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .pane-title {display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 11px; color: var(--muted); flex: none}
 .pane-title strong {color: var(--text); font-size: 12px}
 .pane-title .tools {display: flex; gap: 3px; margin-left: auto}
+:is(.pane-title,.subhead).directory-title {gap: 4px; padding-inline: 7px}
+.directory-title > strong {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.directory-buttons {display: flex; flex: none; align-items: center; gap: 1px}
+.directory-buttons .icon-btn {width: 23px; min-height: 24px; padding: 0}
+.branch-rail .directory-buttons {flex-direction: column}
 .side-body, .inspector-body, .detail-scroll {overflow: auto; min-height: 0; flex: 1}
 .side-body {padding: 0 7px 8px}
 .search {display: flex; align-items: center; gap: 6px; min-height: 28px; min-width: 0; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--canvas); color: var(--quiet)}
@@ -389,6 +394,11 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 [aria-checked=true] .menu-mark .icon {color: var(--active-text)}
 .popover .path-menu-row {padding-inline-start: calc(8px + min(11px * var(--depth, 0), 110px)); max-width: 100%}
 .popover .menu-directory {font-weight: 550}
+.popover > .directory-buttons, .directory-sections > .directory-buttons {justify-content: flex-end; border-bottom: 1px solid var(--line)}
+.popover > .directory-buttons, .storage-files .directory-buttons {position: sticky; top: 0; z-index: 1}
+.popover > .directory-buttons {background: var(--raised)}
+.storage-files .directory-buttons {background: var(--panel)}
+.popover:has(> .directory-buttons), .storage-files:has(.directory-buttons) {scroll-padding-top: 26px}
 .path-details > summary {cursor: pointer; padding: 3px 4px; overflow-wrap: anywhere}
 .path-details > summary > svg {display: inline-block; vertical-align: middle; margin: 0 5px 2px 2px}
 .path-children {margin-inline-start: 14px; min-width: 0}

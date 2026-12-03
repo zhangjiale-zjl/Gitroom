@@ -20,6 +20,7 @@ export function advancedWorkspace({
   esc,
   button,
   icon,
+  directoryButtons,
   field,
 }) {
   let activeForm,
@@ -69,7 +70,7 @@ export function advancedWorkspace({
     }
   }
   const paths = () => project().native.snapshot.changes.map((item) => item.path);
-  const pathSections = (items, pathFor, leaf) => directorySections(items, pathFor, leaf, esc, icon('folder', 'sm'));
+  const pathSections = (items, pathFor, leaf) => directorySections(items, pathFor, leaf, esc, icon('folder', 'sm'), directoryButtons);
   const listedPaths = files => pathSections(files,path=>path,(path,name)=>
     `<div class="path-label" title="${esc(path)}">${esc(name)}</div>`);
   function checklist(selected = []) {

@@ -3,7 +3,7 @@ import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
-import { directoryTree, orderedDirectories, renderDirectoryTree, directoryOptions, directorySections } from './directory-tree';
+import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections } from './directory-tree';
 
 const iconPaths = {
   logo:'<path d="M7 7v10m0-5h6a4 4 0 0 0 4-4V7"/><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="5" r="2"/>',
@@ -49,13 +49,40 @@ const iconPaths = {
   compare:'<path d="M4 8h16m-4-4 4 4-4 4m4 4H4m4-4-4 4 4 4"/>',
   target:'<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>',
   settings:'<path d="m10 3-.7 2.2-2 .9-2.1-.9-2 3.5 1.7 1.6v3.4l-1.7 1.6 2 3.5 2.1-.9 2 .9.7 2.2h4l.7-2.2 2-.9 2.1.9 2-3.5-1.7-1.6v-3.4l1.7-1.6-2-3.5-2.1.9-2-.9L14 3z"/><circle cx="12" cy="12" r="2.5"/>',
-  treeToggle:'<path d="m7 9 5-5 5 5m-10 6 5 5 5-5M8 12h8"/>',
+  expandDirectories:'<path d="m7 8 5-5 5 5M7 16l5 5 5-5"/>',
+  collapseDirectories:'<path d="m7 4 5 5 5-5M7 20l5-5 5 5"/>',
   info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>'
 };
 const icon = (name, size = '') => `<svg aria-hidden="true" class="icon ${size}" viewBox="0 0 24 24">${iconPaths[name] || iconPaths.commit}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
 const $ = id => document.getElementById(id);
 const iconBtn = (id, glyph, title, extra = '', disabled = false) => `<button type="button" class="icon-btn ${extra}" data-action="${esc(id)}" title="${esc(title)}" aria-label="${esc(title)}"${disabled?' disabled':''}>${icon(glyph,'sm')}</button>`;
+const directoryButtons=(action,{expand,collapse}={})=>`<div class="directory-buttons" role="group" aria-label="Directory actions">
+  ${iconBtn(action+':expand','expandDirectories','Expand all directories','',!expand)}
+  ${iconBtn(action+':collapse','collapseDirectories','Collapse all directories','',!collapse)}</div>`;
+
+function updateDirectoryButtons(toolbar,{expand,collapse}) {
+  if(!toolbar) return;
+  const [open,close]=toolbar.querySelectorAll('button');
+  const focused=document.activeElement;
+  open.disabled=!expand;close.disabled=!collapse;
+  if(focused===open&&!expand&&collapse) close.focus({preventScroll:true});
+  if(focused===close&&!collapse&&expand) open.focus({preventScroll:true});
+}
+
+function directoryAvailability(paths,collapsed) {
+  const closed=new Set(collapsed);
+  return {expand:paths.some(path=>closed.has(path)),collapse:paths.some(path=>!closed.has(path))};
+}
+
+function setClosedDirectories(collapsed,paths,expand) {
+  const closed=new Set(collapsed);
+  for(const path of paths) {
+    if(expand) closed.delete(path);else closed.add(path);
+  }
+  return [...closed];
+}
+
 const btn = (id, glyph, label, extra = '', end = '') => `<button type="button" class="btn ${extra}" data-action="${esc(id)}" title="${esc(label)}">${glyph ? icon(glyph,'sm') : ''}<span class="label">${esc(label)}</span>${end}</button>`;
 const empty = (glyph, text) => `<div class="empty">${icon(glyph)}<strong>${esc(text)}</strong></div>`;
 
@@ -629,11 +656,7 @@ function branchGroupActions() {
   const {groupBranches}=branchTreeLayout();
   const addDirectories=(kind,source,refs)=>{
     if(!groupBranches) return;
-    for(const name of Object.keys(refs)) {
-      for(let slash=name.indexOf('/');slash!==-1;slash=name.indexOf('/',slash+1)) {
-        actions.add(branchDirectory(kind,source,name.slice(0,slash)));
-      }
-    }
+    for(const path of directoryPaths(Object.keys(refs),name=>name)) actions.add(branchDirectory(kind,source,path));
   };
   addDirectories('local','',repo().heads);
   addDirectories('tag','',repo().tags);
@@ -661,7 +684,6 @@ function updateBranchSelection() {
   const layout=branchTreeLayout();
   const compare=Boolean(ref)&&!isCurrentBranchRef(ref);
   const canUpdate=repo().remotes.length>0&&!(isCurrentBranchRef(target)&&detached());
-  const collapsed=branchGroupActions().some(action=>layout.collapsed.has(action));
   $('branch-update').disabled=!canUpdate;
   $('branch-delete-selected').disabled=!compare;
   $('branch-compare-selected').disabled=!compare;
@@ -670,10 +692,8 @@ function updateBranchSelection() {
   $('branch-fetch-all').disabled=!repo().remotes.length;
   $('branch-favorites').setAttribute('aria-pressed',layout.showOnlyFavorites);
   $('branch-group').setAttribute('aria-pressed',layout.groupBranches);
-  $('branch-toggle-directories').disabled=Boolean(state.refQuery.trim());
-  const label=collapsed?'Expand all branch directories':'Collapse all branch directories';
-  $('branch-toggle-directories').title=label;
-  $('branch-toggle-directories').setAttribute('aria-label',label);
+  updateDirectoryButtons(document.querySelector('.branch-rail .directory-buttons'),
+    state.refQuery.trim()?{}:directoryAvailability(branchGroupActions(),layout.collapsed));
 }
 
 function filterLabel(key,value) {
@@ -1332,6 +1352,8 @@ function handlePaneKey(event) {
   return true;
 }
 
+const fileDirectoryPaths=files=>directoryPaths(files,entry=>entry.item[1]);
+
 function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
   if(!groupFiles) return files.map(entry=>fileRow(entry,isSelected(entry))).join('');
   const collapsed=new Set(collapsedDirectories);
@@ -1371,10 +1393,12 @@ function renderInspector() {
     <div class="identity"><span class="avatar" aria-hidden="true">${esc(row.author.split(' ').map(word=>word[0]).join(''))}</span><strong>${esc(row.author)}</strong><span class="spacer"></span>${esc(row.date)}</div>
     <div class="hash-line"><code>${row.hash}</code>${iconBtn('copy','copy','Copy commit hash')}
       ${parent?`<span class="spacer"></span><span>Parent</span><button type="button" data-action="commit:${parent.hash}" title="Go to parent"><code>${parent.hash}</code></button>`:''}</div>`;
+  const {groupFiles,collapsedDirectories}=logPreferences();
   inspector.innerHTML=`<section class="pane" aria-labelledby="commit-files-title">
-      <div class="subhead"><strong id="commit-files-title">Changed files</strong>${loading?'':`<span class="badge">${files.length}</span>`}<span class="spacer"></span>${loading?'':counts(...totals)}
+      <div class="subhead directory-title"><strong id="commit-files-title">Changed files</strong>${loading?'':`<span class="badge">${files.length}</span>`}<span class="spacer"></span>${loading?'':counts(...totals)}
         <button type="button" class="icon-btn" title="Group by directory" aria-label="Group by directory"
-          aria-pressed="${logPreferences().groupFiles}" data-action="file-group">${icon('folder','sm')}</button></div>
+          aria-pressed="${groupFiles}" data-action="file-group">${icon('folder','sm')}</button>
+        ${directoryButtons('file-directories',groupFiles?directoryAvailability(fileDirectoryPaths(files),collapsedDirectories):{})}</div>
       <div class="files commit-files" id="commit-files" aria-busy="${Boolean(loading)}">${loading?'<div class="empty" role="status">Loading changed files…</div>':renderCommitFiles(files,selected)}</div>
     </section>${paneSplitter('files')}
     <section class="pane commit-details-pane" aria-labelledby="commit-details-title">${title}<div class="commit-detail">${detail}</div></section>`;
@@ -1787,7 +1811,7 @@ function branchRail() {
     ${button('branch-navigate','target','Navigate Log to Selected Branch Head')}${divider}
     ${button('branch-options','settings','Branch View Settings','aria-haspopup="menu" aria-expanded="false" aria-controls="popover"')}
     ${button('branch-group','folder','Group by Directory')}
-    ${button('branch-toggle-directories','treeToggle','Expand / Collapse All')}
+    ${directoryButtons('branch-directories')}
   </div>`;
 }
 
@@ -1828,7 +1852,7 @@ function rememberLogScroll() {
   if(table&&!$('log').hidden) state.logScroll={top:table.scrollTop,left:table.scrollLeft};
 }
 
-const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,icon,button:btn,field:(...args)=>textField(...args)});
+const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,icon,button:btn,directoryButtons,field:(...args)=>textField(...args)});
 
 function renderChangeFiles(files,selected,side) {
   const {groupFiles,collapsed}=changesLayout();
@@ -1836,11 +1860,20 @@ function renderChangeFiles(files,selected,side) {
     {groupFiles,collapsedDirectories:collapsed[side]},'change-directory:'+side);
 }
 
+function changeDirectoryAvailability(entries) {
+  const {groupFiles,collapsed}=changesLayout();
+  if(!groupFiles) return {};
+  const states=['index','working'].map(side=>
+    directoryAvailability(fileDirectoryPaths(entries.filter(entry=>entry.side===side)),collapsed[side]));
+  return {expand:states.some(state=>state.expand),collapse:states.some(state=>state.collapse)};
+}
+
 function updateChangeFileLists(sides=['index','working']) {
   const entries=diffEntries(), selected=selectedEntry(entries);
   const panel=$('left-panel');
   const body=panel.querySelector('.side-body'), scroll=body.scrollTop;
   panel.querySelector('[data-action="change-group"]').setAttribute('aria-pressed',changesLayout().groupFiles);
+  updateDirectoryButtons(panel.querySelector('.directory-title > .directory-buttons'),changeDirectoryAvailability(entries));
   for(const side of sides) {
     panel.querySelector(`[data-change-files="${side}"]`).innerHTML=
       renderChangeFiles(entries.filter(entry=>entry.side===side),selected,side);
@@ -1858,10 +1891,11 @@ function renderChanges() {
   };
   $('workspace').className='workspace resizable-workspace changes-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="Local changes" ${leftVisible()?'':'hidden'}>
-    <div class="pane-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span>
+    <div class="pane-title directory-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span>
       <span class="spacer"></span><button type="button" class="icon-btn" data-action="change-group"
         aria-label="Group changes by directory" title="Group changes by directory"
-        aria-pressed="${changesLayout().groupFiles}">${icon('folder','sm')}</button></div>
+        aria-pressed="${changesLayout().groupFiles}">${icon('folder','sm')}</button>
+      ${directoryButtons('change-directories',changeDirectoryAvailability(entries))}</div>
     <div class="side-body">${p().native?advanced.changeTools():''}${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
     <section class="pane center" aria-label="Working tree"><div class="diff working-diff" id="diff-dock" aria-label="Working tree Diff"></div></section>
     <aside class="pane inspector" id="right-panel" aria-label="Commit editor" ${rightVisible()?'':'hidden'}>
@@ -2443,7 +2477,7 @@ function checkoutAndRebase(ref) {
   if(checkout(ref)) integrate('rebase',old,base);
 }
 
-const groupedPaths=(items,pathFor,leaf)=>directorySections(items,pathFor,leaf,esc,icon('folder','sm'));
+const groupedPaths=(items,pathFor,leaf)=>directorySections(items,pathFor,leaf,esc,icon('folder','sm'),directoryButtons);
 const comparisonFiles=(items,pathFor,details=()=> '')=>`<div class="comparison-list">
   ${groupedPaths(items,pathFor,(item,name)=>`<div class="comparison-entry"><code title="${esc(pathFor(item))}">${esc(name)}</code>${details(item)}</div>`)}
 </div>`;
@@ -3039,8 +3073,8 @@ function branchOptions() {
   const actions=branchGroupActions(), searching=Boolean(state.refQuery.trim());
   return toggle('branch-group','Group by directory','folder',groupBranches)+
     toggle('branch-favorites','Show only favorites','star',showOnlyFavorites)+popSeparator+
-    popItem('branch-expand-all','Expand all','treeToggle',searching||!actions.some(action=>collapsed.has(action)))+
-    popItem('branch-collapse-all','Collapse all','treeToggle',searching||actions.every(action=>collapsed.has(action)))+
+    popItem('branch-expand-all','Expand all','expandDirectories',searching||!actions.some(action=>collapsed.has(action)))+
+    popItem('branch-collapse-all','Collapse all','collapseDirectories',searching||actions.every(action=>collapsed.has(action)))+
     popSeparator+popItem('remote-manage','Manage remotes…','cloud');
 }
 
@@ -3217,12 +3251,42 @@ function pathMenuTree(items,leaf,{depth=0,activePath=items.find(item=>item.check
     (item,name,level)=>leaf({item,name,depth:level}),depth);
 }
 
-function setMenuDirectory(button,expanded) {
+function setMenuDirectory(button,expanded,refresh=true) {
   button.setAttribute('aria-expanded',expanded);
   button.firstElementChild.outerHTML=icon(expanded?'chevron':'right','xs');
   button.nextElementSibling.hidden=!expanded;
+  if(refresh) refreshMenuDirectories();
+}
+
+function menuDirectoryAvailability(menu) {
+  return {expand:Boolean(menu.querySelector('.menu-directory[aria-expanded=false]')),
+    collapse:Boolean(menu.querySelector('.menu-directory[aria-expanded=true]'))};
+}
+
+function refreshMenuDirectories() {
+  const menu=$('popover');
+  updateDirectoryButtons(menu.querySelector(':scope > .directory-buttons'),menuDirectoryAvailability(menu));
   positionMenu(activeMenu.anchor,activeMenu.point);
 }
+
+function refreshDetailsDirectories(scope) {
+  updateDirectoryButtons(scope.querySelector(':scope > .directory-buttons'),{
+    expand:Boolean(scope.querySelector('.path-details:not([open])')),
+    collapse:Boolean(scope.querySelector('.path-details[open]'))
+  });
+}
+
+const pendingDetailsRefresh=new WeakSet();
+document.addEventListener('toggle',event=>{
+  if(!event.target.matches('details.path-details')) return;
+  const scope=event.target.closest('.directory-sections');
+  if(!scope||pendingDetailsRefresh.has(scope)) return;
+  pendingDetailsRefresh.add(scope);
+  requestAnimationFrame(()=>{
+    pendingDetailsRefresh.delete(scope);
+    if(scope.isConnected) refreshDetailsDirectories(scope);
+  });
+},true);
 
 function positionMenu(anchor, point) {
   const menu=$('popover'), rect=point?null:anchor?.getBoundingClientRect();
@@ -3352,6 +3416,9 @@ function openMenu(key,anchor,html,search=false,point) {
   const diffFiles=key==='diff-files';
   menu.className='popover '+(point?'context-menu':diffFiles?'diff-file-menu':search?'project-menu':'');
   menu.innerHTML=html;
+  if(menu.querySelector('.menu-directory')) {
+    menu.insertAdjacentHTML('afterbegin',directoryButtons('menu-directories',menuDirectoryAvailability(menu)));
+  }
   menu.setAttribute('aria-label',point?key+' actions':diffFiles?'Diff files':key==='brand'?'Gitroom':
     key==='projects'?'Project history':key==='quick-branches'?'Quick branch actions':key==='search-history'?'Search history':'Actions');
   if(search) menu.removeAttribute('role');
@@ -3369,7 +3436,7 @@ function openMenu(key,anchor,html,search=false,point) {
   positionMenu(anchor,point);
   const selectable=diffFiles||['quick-branches','filter:branch','filter:path'].includes(key);
   const selected=selectable?menu.querySelector('[aria-checked=true]'):null;
-  (selected||menu.querySelector('input,button:not(:disabled)'))?.focus({preventScroll:!selected});
+  (selected||menu.querySelector('input,button:not(:disabled,[data-action^="menu-directories:"])'))?.focus({preventScroll:!selected});
 }
 
 function modal(title,glyph,content,foot='') {
@@ -3701,6 +3768,11 @@ function selectFile(side,path,scroll=false) {
   if(state.tab==='log'&&state.diffCollapsed) setDockDiffCollapsed(false);
   if(diffWindowCollapsed()) setFloatingDiffCollapsed(false);
   const entry=selectedEntry();
+  const prefs=state.tab==='log'?logPreferences():null;
+  if(entry&&prefs?.groupFiles&&prefs.collapsedDirectories.some(directory=>path.startsWith(directory+'/'))) {
+    prefs.collapsedDirectories=prefs.collapsedDirectories.filter(directory=>!path.startsWith(directory+'/'));
+    saveProjects();renderInspector();
+  }
   if(state.tab==='changes'&&entry&&changesLayout().groupFiles) {
     const {collapsed}=changesLayout();
     const directories=collapsed[entry.side];
@@ -3740,15 +3812,6 @@ function navigateFile(step,source,fromBoundary=false) {
   if(!entry) return;
   if(fromBoundary) state.diffHunk={key:activeDiffKey(entry),index:step<0?(p().native?Infinity:entry.hunks.length-1):0};
   selectFile(entry.side||'commit',entry.item[1],true);
-  if(state.tab==='log'&&logPreferences().groupFiles) {
-    const prefs=logPreferences(), path=entry.item[1];
-    const expanded=prefs.collapsedDirectories.filter(directory=>!path.startsWith(directory+'/'));
-    if(expanded.length!==prefs.collapsedDirectories.length) {
-      prefs.collapsedDirectories=expanded;
-      saveProjects();renderInspector();
-      $('commit-files').querySelector('.file-row.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
-    }
-  }
   if(source?.matches('.file-row')) {
     const action='file:'+(entry.side||'commit')+':'+entry.item[1];
     $('workspace').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});
@@ -3821,6 +3884,13 @@ function runAction(action,source,clickCount=0,modifiers) {
   const inMenu=$('popover').contains(source||null);
   if(key==='diff-files') {openMenu(key,source,diffFileMenu());return;}
   if(key==='menu-directory') {setMenuDirectory(source,source.getAttribute('aria-expanded')!=='true');return;}
+  if(key==='menu-directories') {
+    const expanded=value==='expand';
+    for(const folder of $('popover').querySelectorAll(`.menu-directory[aria-expanded="${!expanded}"]`)) {
+      setMenuDirectory(folder,expanded,false);
+    }
+    refreshMenuDirectories();return;
+  }
   if(key==='branch-options') {openMenu(key,source,branchOptions());return;}
   if(key==='search-history') {openMenu(key,source,searchHistoryMenu());return;}
   if(key==='checkout-picker') {openMenu('quick-branches',activeMenu?.anchor,branchMenu());return;}
@@ -3931,9 +4001,9 @@ function runAction(action,source,clickCount=0,modifiers) {
       layout.groupBranches=!layout.groupBranches;
       saveProjects();renderTree();return;
     }
-    case 'branch-toggle-directories':case 'branch-expand-all':case 'branch-collapse-all': {
+    case 'branch-directories':case 'branch-expand-all':case 'branch-collapse-all': {
       const {collapsed}=branchTreeLayout(), actions=branchGroupActions();
-      const expand=key==='branch-expand-all'||key==='branch-toggle-directories'&&actions.some(action=>collapsed.has(action));
+      const expand=key==='branch-expand-all'||key==='branch-directories'&&value==='expand';
       for(const group of actions) {
         if(expand) collapsed.delete(group);else collapsed.add(group);
       }
@@ -3981,13 +4051,31 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'file': {
       const split=value.indexOf(':');selectFile(value.slice(0,split),value.slice(split+1));return;
     }
-    case 'file-group':case 'file-directory': {
+    case 'file-group':case 'file-directory':case 'file-directories': {
       const prefs=logPreferences();
       if(key==='file-group') prefs.groupFiles=!prefs.groupFiles;
+      else if(key==='file-directories') {
+        prefs.collapsedDirectories=setClosedDirectories(prefs.collapsedDirectories,fileDirectoryPaths(diffEntries()),value==='expand');
+      }
       else if(prefs.collapsedDirectories.includes(value)) prefs.collapsedDirectories=prefs.collapsedDirectories.filter(path=>path!==value);
       else prefs.collapsedDirectories.push(value);
       saveProjects();renderInspector();
-      $('inspector-content').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});return;
+      const inspector=$('inspector-content');
+      const button=inspector.querySelector(`[data-action="${CSS.escape(action)}"]`);
+      (button?.disabled?inspector.querySelector('.directory-buttons button:not(:disabled)'):button)?.focus({preventScroll:true});return;
+    }
+    case 'change-directories': {
+      const {collapsed}=changesLayout(), entries=changeEntries();
+      for(const side of ['index','working']) {
+        collapsed[side]=setClosedDirectories(collapsed[side],
+          fileDirectoryPaths(entries.filter(entry=>entry.side===side)),value==='expand');
+      }
+      saveProjects();updateChangeFileLists();return;
+    }
+    case 'details-directories': {
+      const scope=source.closest('.directory-sections');
+      for(const folder of scope.querySelectorAll('.path-details')) folder.open=value==='expand';
+      refreshDetailsDirectories(scope);return;
     }
     case 'change-group': {
       const layout=changesLayout();
@@ -4032,7 +4120,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'select-diff-file': {
       const entries=diffEntries(), entry=entries[Number(value)];
-      if(entry&&(entry!==selectedEntry(entries)||['changes','stash'].includes(state.tab)||state.tab==='log'&&state.diffCollapsed)) {
+      if(entry) {
         selectFile(entry.side||'commit',entry.item[1],true);
         activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
       }

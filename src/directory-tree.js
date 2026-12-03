@@ -20,16 +20,31 @@ export function orderedDirectories(node) {
   return [...node.folders.entries()].sort(([a],[b]) => compareDirectoryNames(a,b));
 }
 
+export function directoryPaths(items, pathFor) {
+  const paths = new Set();
+  for (const item of items) {
+    const path = pathFor(item);
+    for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+      paths.add(path.slice(0, slash));
+    }
+  }
+  return [...paths];
+}
+
 export function renderDirectoryTree(node, folder, leaf, depth = 0) {
   return orderedDirectories(node).map(([name, branch]) => folder(name, branch.path, depth,
     () => renderDirectoryTree(branch, folder, leaf, depth + 1))).join('') +
     node.items.map(({item,name}) => leaf(item,name,depth)).join('');
 }
 
-export function directorySections(items, pathFor, leaf, escape, folderIcon) {
-  return renderDirectoryTree(directoryTree(items, pathFor), (name, path, depth, children) =>
+export function directorySections(items, pathFor, leaf, escape, folderIcon, controls) {
+  const tree = directoryTree(items, pathFor);
+  const content = renderDirectoryTree(tree, (name, path, depth, children) =>
     `<details class="path-details" open><summary title="${escape(path)}">${folderIcon}<span class="ellipsis">${escape(name)}</span></summary>
       <div class="path-children">${children()}</div></details>`, leaf);
+  return tree.folders.size
+    ? `<div class="directory-sections">${controls('details-directories',{collapse:true})}${content}</div>`
+    : content;
 }
 
 export function directoryOptions(values, escape, selected) {
