@@ -23,7 +23,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 | 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。桌面状态栏在 Console 左侧显示当前工作树有效的 Git 提交作者和邮箱，切换项目或修改仓库配置后更新。 |
 | Log | 左侧 Branches 按引用类型和目录显示分支和入站、出站计数，竖向工具条作用于所选树节点。中间提供 `Text or hash` 搜索、分支及范围筛选、作者、日期和路径筛选，支持日期或拓扑排序、合并筛选和线性折叠。右侧 Inspector 上方是 Changed files，下方是 Commit details。单击文件展开底部 Diff。 |
 | 布局 | Log 的 Branches 停靠在 CSS Grid 左侧，收起后保留 28px 的 `> Branches` 竖条。展开或收起会重排中间的 Commit 列表与 Diff。视口宽度大于 480px 时 Inspector 停靠在右侧，面板分隔线可拖动或聚焦后用方向键调节。在 481–840px 范围内，中栏最少保留 190px。480px 及以下，Log 的 Inspector 和其他视图的侧栏使用浮层抽屉。Log 的列标题可拖动重排，列边界可调宽。 |
-| Changes | 左侧按 Staged / Unstaged 分组，可以批量暂存或取消。部分暂存文件同时出现在两组，Diff 按所选分组展示 HEAD → Index 或 Index → Working tree。Stage file、Unstage file、Discard 与文件状态位于同一个 Diff 工具栏。每个 Hunk 标题有独立的暂存操作。 |
+| Changes | 左侧的 Staged 和 Unstaged 各自以可折叠的目录树显示，标题右侧的文件夹按钮切换分组和平铺。布局按项目保存，暂存和未暂存的目录折叠状态独立。Diff 导航选择文件时展开所在目录。两组可批量暂存或取消，部分暂存文件同时出现在两组。Diff 按分组对比 HEAD → Index 或 Index → Working tree，每个 Hunk 可独立暂存。 |
 | Commit | 右栏显示目标分支、已暂存文件数和项目内草稿。Commit 或 `Ctrl+Enter` 将暂存 Hunk 写入新提交，刷新 Log、Ahead 和变更数，清空草稿，并记录命令与结果。部分提交后，未暂存 Hunk 保留在工作区。 |
 | Diff | 文件按钮显示文件名和序号，可在浮层菜单按名称和路径选择文件。Hunk 工具栏的 `↑ / ↓` 切换改动块，在文件边界单击滚到边缘、双击切换相邻文件。窄画布自动使用 Unified，支持手动选择 Split / Unified 和横向滚动。Log 嵌入 Diff 折叠为单行工具栏以释放 Commit 列表空间。浮窗可折叠为可拖动的标题栏。全屏或最大化时拖动标题栏可恢复为浮窗并继续移动。文件列表双击以浮窗 Split 打开所选文件。 |
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |

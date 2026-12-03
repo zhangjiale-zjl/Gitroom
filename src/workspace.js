@@ -167,6 +167,7 @@ const paneKeys = ['left','right','diff','files','compare','console'];
 const projectPaneLayouts = new Map();
 const projectBranchLayouts = new Map();
 const projectLogPreferences = new Map();
+const projectChangesLayouts = new Map();
 const projectViews = new Map();
 const historyKey = 'gitroom-prototype:projects';
 
@@ -346,6 +347,13 @@ function logPreferences(project=state.project) {
   return projectLogPreferences.get(project);
 }
 
+function changesLayout() {
+  if(!projectChangesLayouts.has(state.project)) projectChangesLayouts.set(state.project,{
+    groupFiles:true,collapsed:{index:[],working:[]}
+  });
+  return projectChangesLayouts.get(state.project);
+}
+
 function loadProjects(saved) {
   try {
     if(!native.active) {
@@ -362,6 +370,13 @@ function loadProjects(saved) {
     const known=new Set(projects.map(project=>project.id));
     for(const project of projects) {
       const {id}=project;
+      const changes=saved.changesLayouts?.[id];
+      if(changes) {
+        const directories=side=>Array.isArray(changes.collapsed?.[side])
+          ? changes.collapsed[side].filter(path=>typeof path==='string') : [];
+        projectChangesLayouts.set(id,{groupFiles:changes.groupFiles!==false,
+          collapsed:{index:directories('index'),working:directories('working')}});
+      }
       if(!project.native) project.repo=restoreRepository(saved.repositories?.[id],project);
       if(saved.columnLayouts?.[id]) projectColumnLayouts.set(id,readColumnLayout(saved.columnLayouts[id]));
       const logPrefs=saved.logPreferences?.[id];
@@ -397,6 +412,7 @@ function saveProjects() {
       project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:currentThemeMode(),
       columnLayouts:Object.fromEntries(projectColumnLayouts),paneLayouts:Object.fromEntries(projectPaneLayouts),
       logPreferences:Object.fromEntries(projectLogPreferences),
+      changesLayouts:Object.fromEntries(projectChangesLayouts),
       branchLayouts:Object.fromEntries([...projectBranchLayouts].map(([id,layout])=>[id,{
         ...layout,collapsed:[...layout.collapsed],favoriteBranches:[...layout.favoriteBranches]
       }]))
@@ -427,7 +443,12 @@ function changeEntries() {
 }
 
 function diffEntries() {
-  if(state.tab==='changes') return changeEntries();
+  if(state.tab==='changes') {
+    const entries=changeEntries();
+    if(!changesLayout().groupFiles) return entries;
+    const flatten=node=>orderedFileFolders(node).flatMap(([,folder])=>flatten(folder)).concat(node.files);
+    return ['index','working'].flatMap(side=>flatten(fileDirectoryTree(entries.filter(entry=>entry.side===side))));
+  }
   if(state.tab==='stash') return storageEntry()?.files||[];
   if(state.tab!=='log'||!visibleRows().length) return [];
   return selectedCommitEntries(selectedCommits());
@@ -1326,9 +1347,7 @@ function handlePaneKey(event) {
   return true;
 }
 
-function renderCommitFiles(files,selected) {
-  const {groupFiles,collapsedDirectories}=logPreferences();
-  if(!groupFiles) return files.map(entry=>fileRow(entry,entry.item[1]===selected)).join('');
+function fileDirectoryTree(files) {
   const root={folders:new Map(),files:[]};
   for(const entry of files) {
     let node=root, path='';
@@ -1339,14 +1358,26 @@ function renderCommitFiles(files,selected) {
     }
     node.files.push(entry);
   }
-  const render=(node,depth)=>[...node.folders.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([name,folder])=>{
-    const expanded=!collapsedDirectories.includes(folder.path);
-    return `<button type="button" class="tree-row file-directory" data-action="file-directory:${esc(folder.path)}"
+  return root;
+}
+
+const orderedFileFolders=node=>[...node.folders.entries()].sort(([a],[b])=>a.localeCompare(b));
+
+function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
+  if(!groupFiles) return files.map(entry=>fileRow(entry,isSelected(entry))).join('');
+  const collapsed=new Set(collapsedDirectories);
+  const render=(node,depth)=>orderedFileFolders(node).map(([name,folder])=>{
+    const expanded=!collapsed.has(folder.path);
+    return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(folder.path)}"
       style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(folder.path)}">
       ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span></button>
       ${expanded?`<div role="group" aria-label="${esc(folder.path)}">${render(folder,depth+1)}</div>`:''}`;
-  }).join('')+node.files.map(entry=>fileRow(entry,entry.item[1]===selected,depth)).join('');
-  return render(root,0);
+  }).join('')+node.files.map(entry=>fileRow(entry,isSelected(entry),depth)).join('');
+  return render(fileDirectoryTree(files),0);
+}
+
+function renderCommitFiles(files,selected) {
+  return renderFileList(files,entry=>entry.item[1]===selected,logPreferences(),'file-directory');
 }
 
 function renderInspector() {
@@ -1831,17 +1862,38 @@ function rememberLogScroll() {
 
 const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,button:btn,field:(...args)=>textField(...args)});
 
+function renderChangeFiles(files,selected,side) {
+  const {groupFiles,collapsed}=changesLayout();
+  return renderFileList(files,entry=>entry===selected,
+    {groupFiles,collapsedDirectories:collapsed[side]},'change-directory:'+side);
+}
+
+function updateChangeFileLists(sides=['index','working']) {
+  const entries=diffEntries(), selected=selectedEntry(entries);
+  const panel=$('left-panel');
+  const body=panel.querySelector('.side-body'), scroll=body.scrollTop;
+  panel.querySelector('[data-action="change-group"]').setAttribute('aria-pressed',changesLayout().groupFiles);
+  for(const side of sides) {
+    panel.querySelector(`[data-change-files="${side}"]`).innerHTML=
+      renderChangeFiles(entries.filter(entry=>entry.side===side),selected,side);
+  }
+  body.scrollTop=scroll;
+}
+
 function renderChanges() {
-  const entries=changeEntries(), selected=selectedEntry(entries), staged=stagedFiles().length;
+  const entries=diffEntries(), selected=selectedEntry(entries), staged=stagedFiles().length;
   const group=(side,label,glyph,action,actionLabel)=>{
     const files=entries.filter(entry=>entry.side===side);
     return `<div class="subhead">${icon(glyph,'sm')}<strong>${label}</strong><span class="badge">${files.length}</span><span class="spacer"></span>
       ${iconBtn(action,side==='index'?'minus':'plus',actionLabel,'',!files.length)}</div>
-      <div class="files">${files.map(entry=>fileRow(entry,entry===selected)).join('')}</div>`;
+      <div class="files" data-change-files="${side}">${renderChangeFiles(files,selected,side)}</div>`;
   };
   $('workspace').className='workspace resizable-workspace changes-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="Local changes" ${leftVisible()?'':'hidden'}>
-    <div class="pane-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span></div>
+    <div class="pane-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span>
+      <span class="spacer"></span><button type="button" class="icon-btn" data-action="change-group"
+        aria-label="Group changes by directory" title="Group changes by directory"
+        aria-pressed="${changesLayout().groupFiles}">${icon('folder','sm')}</button></div>
     <div class="side-body">${p().native?advanced.changeTools():''}${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
     <section class="pane center" aria-label="Working tree"><div class="diff working-diff" id="diff-dock" aria-label="Working tree Diff"></div></section>
     <aside class="pane inspector" id="right-panel" aria-label="Commit editor" ${rightVisible()?'':'hidden'}>
@@ -3602,6 +3654,16 @@ function selectFile(side,path,scroll=false) {
   if(state.tab==='log'&&state.diffCollapsed) setDockDiffCollapsed(false);
   if(diffWindowCollapsed()) setFloatingDiffCollapsed(false);
   const entry=selectedEntry();
+  if(state.tab==='changes'&&entry&&changesLayout().groupFiles) {
+    const {collapsed}=changesLayout();
+    const directories=collapsed[entry.side];
+    const remaining=directories.filter(directory=>!path.startsWith(directory+'/'));
+    if(remaining.length!==directories.length) {
+      collapsed[entry.side]=remaining;
+      saveProjects();
+      updateChangeFileLists([entry.side]);
+    }
+  }
   const action='file:'+(entry?.side||'commit')+':'+path;
   for(const row of $('workspace').querySelectorAll('.file-row')) {
     const selected=row.dataset.action===action;
@@ -3877,6 +3939,30 @@ function runAction(action,source,clickCount=0,modifiers) {
       saveProjects();renderInspector();
       $('inspector-content').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});return;
     }
+    case 'change-group': {
+      const layout=changesLayout();
+      const selected=selectedEntry();
+      if(selected) {
+        state.file=selected.item[1];
+        state.changeSide=selected.side;
+      }
+      layout.groupFiles=!layout.groupFiles;
+      saveProjects();
+      updateChangeFileLists();
+      renderDiff();
+      return;
+    }
+    case 'change-directory': {
+      const split=value.indexOf(':'), side=value.slice(0,split), path=value.slice(split+1);
+      const directories=changesLayout().collapsed[side];
+      const index=directories.indexOf(path);
+      if(index<0) directories.push(path);
+      else directories.splice(index,1);
+      saveProjects();
+      updateChangeFileLists([side]);
+      $('left-panel').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});
+      return;
+    }
     case 'compare-file-local':case 'file-history':case 'revert-file':case 'create-file-patch': {
       const entry=selectedEntry();
       if(!entry) return;
@@ -3896,7 +3982,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'select-diff-file': {
       const entries=diffEntries(), entry=entries[Number(value)];
-      if(entry&&(entry!==selectedEntry(entries)||state.tab==='log'&&state.diffCollapsed)) {
+      if(entry&&(entry!==selectedEntry(entries)||state.tab==='changes'||state.tab==='log'&&state.diffCollapsed)) {
         selectFile(entry.side||'commit',entry.item[1],true);
         activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
       }

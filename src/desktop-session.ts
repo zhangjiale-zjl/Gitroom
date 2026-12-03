@@ -10,7 +10,7 @@ export type DesktopSession = Record<string, unknown> & {
   theme: ThemeMode;
 };
 
-const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences'];
+const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences', 'changesLayouts'];
 
 export function restoreDesktopSession(saved: Record<string, unknown> | null): DesktopSession {
   const projects = new Map<string, Project>();

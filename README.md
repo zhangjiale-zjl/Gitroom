@@ -16,7 +16,7 @@
 
 打开左上角 **Gitroom → Settings… → Appearance & Behavior**。在 **Appearance** 选择 System、Light 或 Dark 主题，在 **System Settings** 选择后台运行或退出，以及是否每次关闭时询问。**Apply** 应用修改，**OK** 保存并关闭。仓库选择页和托盘右键菜单也可打开同一设置窗口。单击托盘图标可恢复后台窗口。
 
-**Changes** 列表直接显示每个文件在暂存区和工作区的增删行数，也统计未跟踪的文本文件。选择未暂存文件后，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
+**Changes** 中的 **Staged** 和 **Unstaged** 各自按目录分组，点击目录可展开或折叠。用 **Local changes** 标题右侧的文件夹按钮可切换平铺列表。分组和展开状态按项目保存。列表直接显示每个文件在暂存区和工作区的增删行数，也统计未跟踪的文本文件。选择未暂存文件后，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
 ## 桌面版工作流
 
