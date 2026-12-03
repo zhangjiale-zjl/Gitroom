@@ -1189,9 +1189,9 @@ function lineTotals(entry) {
 const rowDate=row=>!row.stamp&&row.day===27?'Nov 27':row.date;
 
 const paneLabels={left:'Resize left panel',right:'Resize right panel',diff:'Resize docked diff',files:'Resize changed files',compare:'Resize before and after panes',console:'Resize Console'};
-function paneSplitter(key) {
+function paneSplitter(key,label=paneLabels[key]) {
   const vertical=key==='left'||key==='right'||key==='compare';
-  return `<div class="pane-splitter ${vertical?'vertical':'horizontal'}" data-pane-drag="${key}" role="separator" tabindex="0" aria-orientation="${vertical?'vertical':'horizontal'}" aria-label="${paneLabels[key]}" title="${paneLabels[key]}"></div>`;
+  return `<div class="pane-splitter ${vertical?'vertical':'horizontal'}" data-pane-drag="${key}" role="separator" tabindex="0" aria-orientation="${vertical?'vertical':'horizontal'}" aria-label="${label}" title="${label}"></div>`;
 }
 function workspaceSplitters(left=true,right=true) {
   return `${left?paneSplitter('left'):''}${right?paneSplitter('right'):''}`;
@@ -1221,11 +1221,17 @@ function applyPaneLayout(priority='') {
   workspace.style.setProperty('--panel-left',a+'px');
   workspace.style.setProperty('--panel-right',b+'px');
   const diff=$('diff-dock');
-  const files=$('commit-files');
+  const savedFiles=$('saved-files');
+  const files=$('commit-files')||savedFiles;
   if(diff&&prefs.diff) diff.style.setProperty('--panel-diff',prefs.diff+'px');
   else diff?.style.removeProperty('--panel-diff');
   if(files&&prefs.files) files.style.setProperty('--panel-files',prefs.files+'px');
   else files?.style.removeProperty('--panel-files');
+  const savedSplitter=savedFiles?.nextElementSibling;
+  if(savedSplitter?.matches('.pane-splitter')) {
+    const {max}=paneMeasure('files',savedSplitter);
+    savedFiles.style.setProperty('--saved-files-limit',max+'px');
+  }
   $('console-drawer').style.setProperty('--console-height',(projectConsoleHeight()||220)+'px');
   document.querySelectorAll('.diff-columns').forEach(grid=>grid.style.setProperty('--panel-compare',`${clampSize(prefs.compare??.5,.18,.82)*100}%`));
 }
@@ -1242,6 +1248,12 @@ function paneMeasure(key,handle) {
     return {value:dock.offsetHeight,min:132,max:dock.parentElement.clientHeight-100};
   }
   if(key==='files') {
+    if(handle.parentElement.classList.contains('storage-body')) {
+      const list=handle.previousElementSibling;
+      const available=Math.max(0,handle.parentElement.clientHeight-handle.offsetHeight);
+      const max=available-Math.min(150,Math.ceil(available/2));
+      return {value:list.offsetHeight,min:Math.min(36,max),max};
+    }
     const list=$('commit-files');
     const heading=list.previousElementSibling;
     const details=handle.nextElementSibling;
@@ -1519,7 +1531,10 @@ function revealHunk(pane,index) {
   if(block) pane.scrollTop+=block.getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.querySelector('.code-top').offsetHeight;
 }
 
+let diffViewportObserver;
 function renderDiff(offsets=[]) {
+  diffViewportObserver?.disconnect();
+  diffViewportObserver=null;
   const dock=$('diff-dock'), floating=!$('diff-window').hidden;
   const surface=activeDiffSurface();
   if(!surface) return;
@@ -1615,6 +1630,11 @@ function renderDiff(offsets=[]) {
     ${nav}${actions}${display}</div><div ${dockedLog?'id="diff-dock-columns" ':''}class="diff-columns ${mode==='unified'?'unified':''}" style="--number-width:max(36px, ${digits+1.5}ch)">${code}</div>`;
   applyPaneLayout();
   const panes=[...surface.querySelectorAll('.code-pane')];
+  if(virtual&&panes.length) {
+    diffViewportObserver=new ResizeObserver(entries=>{
+      for(const {target} of entries) updateCodeWindow(target,target.dataset.codeSide);
+    });
+  }
   if(panes.length===2) panes.forEach((pane,i)=>pane.addEventListener('scroll',()=>{
     const other=panes[1-i];
     const top=pane.scrollTop;
@@ -1630,6 +1650,7 @@ function renderDiff(offsets=[]) {
       const draw=()=>updateCodeWindow(pane,pane.dataset.codeSide);
       draw();
       pane.addEventListener('scroll',draw,{passive:true});
+      diffViewportObserver.observe(pane);
     }
   });
   updatePaneDividers();
@@ -1916,6 +1937,8 @@ const currentWorktree=()=>allWorktrees().find(item=>item.path===state.worktree)|
 const facts=entries=>`<dl class="facts">${entries.map(([label,value])=>`<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`;
 
 function renderMaster(title,glyph,controls,list,detail) {
+  diffViewportObserver?.disconnect();
+  diffViewportObserver=null;
   $('workspace').className='workspace resizable-workspace master-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="${title} list" ${leftVisible()?'':'hidden'}>
     <div class="pane-title">${icon(glyph,'sm')}<strong>${title}</strong><span class="spacer"></span>${controls}</div>
@@ -1955,9 +1978,12 @@ function renderStorage() {
   const files=entry?diffEntries():[], selection=selectedEntry(files);
   const detail=entry?`<header class="detail-heading"><h1>${esc(entry.name)}</h1><p>${entry.branch?esc(entry.branch)+' · ':''}${entry.date?esc(entry.date)+' · ':''}${files.length} ${files.length===1?'file':'files'}</p>
     <div class="button-group">${storageActions().map(([id,label])=>btn(id,'',label)).join('')}</div></header>
-    <div class="files storage-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
-      file=>fileRow(file,file===selection))}</div>
-    <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
+    <div class="storage-body">
+      <div class="files storage-files" id="saved-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
+        file=>fileRow(file,file===selection))}</div>
+      ${files.length?paneSplitter('files','Resize saved files'):''}
+      <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>
+    </div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
   renderMaster('Saved changes',glyph,iconBtn(stashes?'stash-new':'shelf-new','plus',stashes?'New stash':'New shelf patch'),list,detail);
   renderDiff();
 }

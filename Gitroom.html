@@ -337,7 +337,11 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .master-row small {color: var(--quiet); overflow-wrap: anywhere}
 .detail-heading {padding: 12px 14px; background: var(--chrome)}
 .detail-heading .button-group {margin-top: 9px}
-.storage-files {max-height: 118px; overflow: auto; background: var(--panel)}
+.storage-body {display: flex; flex: 1; flex-direction: column; min-height: 0}
+.storage-files {flex: none; height: var(--panel-files,auto); max-height: min(var(--panel-files,118px),var(--saved-files-limit,118px)); overflow: auto; background: var(--panel)}
+.storage-body > .pane-splitter {background: var(--chrome); border-top: 1px solid var(--line)}
+.storage-body:has(> .diff[hidden]) > .pane-splitter {display: none}
+.storage-body:has(> .diff[hidden]) > .storage-files {height: auto; max-height: 100%}
 .facts {display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: baseline; gap: 12px 16px; padding: 1px 14px; margin: 16px 0}
 .facts dt {color: var(--quiet)}
 .facts dd {margin: 0; overflow-wrap: anywhere}
@@ -1902,9 +1906,9 @@ function lineTotals(entry) {
 const rowDate=row=>!row.stamp&&row.day===27?'Nov 27':row.date;
 
 const paneLabels={left:'Resize left panel',right:'Resize right panel',diff:'Resize docked diff',files:'Resize changed files',compare:'Resize before and after panes',console:'Resize Console'};
-function paneSplitter(key) {
+function paneSplitter(key,label=paneLabels[key]) {
   const vertical=key==='left'||key==='right'||key==='compare';
-  return `<div class="pane-splitter ${vertical?'vertical':'horizontal'}" data-pane-drag="${key}" role="separator" tabindex="0" aria-orientation="${vertical?'vertical':'horizontal'}" aria-label="${paneLabels[key]}" title="${paneLabels[key]}"></div>`;
+  return `<div class="pane-splitter ${vertical?'vertical':'horizontal'}" data-pane-drag="${key}" role="separator" tabindex="0" aria-orientation="${vertical?'vertical':'horizontal'}" aria-label="${label}" title="${label}"></div>`;
 }
 function workspaceSplitters(left=true,right=true) {
   return `${left?paneSplitter('left'):''}${right?paneSplitter('right'):''}`;
@@ -1934,11 +1938,17 @@ function applyPaneLayout(priority='') {
   workspace.style.setProperty('--panel-left',a+'px');
   workspace.style.setProperty('--panel-right',b+'px');
   const diff=$('diff-dock');
-  const files=$('commit-files');
+  const savedFiles=$('saved-files');
+  const files=$('commit-files')||savedFiles;
   if(diff&&prefs.diff) diff.style.setProperty('--panel-diff',prefs.diff+'px');
   else diff?.style.removeProperty('--panel-diff');
   if(files&&prefs.files) files.style.setProperty('--panel-files',prefs.files+'px');
   else files?.style.removeProperty('--panel-files');
+  const savedSplitter=savedFiles?.nextElementSibling;
+  if(savedSplitter?.matches('.pane-splitter')) {
+    const {max}=paneMeasure('files',savedSplitter);
+    savedFiles.style.setProperty('--saved-files-limit',max+'px');
+  }
   $('console-drawer').style.setProperty('--console-height',(projectConsoleHeight()||220)+'px');
   document.querySelectorAll('.diff-columns').forEach(grid=>grid.style.setProperty('--panel-compare',`${clampSize(prefs.compare??.5,.18,.82)*100}%`));
 }
@@ -1955,6 +1965,12 @@ function paneMeasure(key,handle) {
     return {value:dock.offsetHeight,min:132,max:dock.parentElement.clientHeight-100};
   }
   if(key==='files') {
+    if(handle.parentElement.classList.contains('storage-body')) {
+      const list=handle.previousElementSibling;
+      const available=Math.max(0,handle.parentElement.clientHeight-handle.offsetHeight);
+      const max=available-Math.min(150,Math.ceil(available/2));
+      return {value:list.offsetHeight,min:Math.min(36,max),max};
+    }
     const list=$('commit-files');
     const heading=list.previousElementSibling;
     const details=handle.nextElementSibling;
@@ -2622,9 +2638,12 @@ function renderStorage() {
   const files=entry?diffEntries():[], selection=selectedEntry(files);
   const detail=entry?`<header class="detail-heading"><h1>${esc(entry.name)}</h1><p>${esc(entry.branch)} · ${esc(entry.date)} · ${files.length} ${files.length===1?'file':'files'}</p>
     <div class="button-group">${storageActions().map(([id,label])=>btn(id,'',label)).join('')}</div></header>
-    <div class="files storage-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
-      file=>fileRow(file,file===selection))}</div>
-    <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
+    <div class="storage-body">
+      <div class="files storage-files" id="saved-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
+        file=>fileRow(file,file===selection))}</div>
+      ${files.length?paneSplitter('files','Resize saved files'):''}
+      <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>
+    </div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
   renderMaster('Saved changes',glyph,iconBtn(stashes?'stash-new':'shelf-new','plus',stashes?'New stash':'New shelf patch'),list,detail);
   renderDiff();
 }

@@ -771,17 +771,51 @@ async function run() {
       const close = () => act('close-dialog');
       const write = (file, value) => fs.writeFileSync(path.join(repo, file), value);
 
-      write('docs/notes.txt', 'stashed note inside a directory\n');
+      const stashText = Array.from({ length: 550 }, (_, i) => 'stashed note ' + (i + 1)).join('\n') + '\n';
+      write('docs/notes.txt', stashText);
       git(repo, 'stash', 'push', '-m', 'Directory stash', '--', 'docs/notes.txt');
       await act('tab:stash');
       const stashFolder = '.storage-files summary[title="docs"]';
       await exists(stashFolder);
+      const savedSplit = '.storage-body [data-pane-drag="files"]';
+      await exists(savedSplit);
+      await until(() => evaluate('!!document.querySelector("#diff-dock .diff-virtual-lines[data-range]")'), 'large stash Diff loaded');
+      const measureStash = () => evaluate(`(() => {
+        const splitter = document.querySelector(${JSON.stringify(savedSplit)});
+        const {x, y, width, height} = splitter.getBoundingClientRect();
+        const pane = document.querySelector('#diff-dock .code-pane');
+        const lines = pane.querySelectorAll('.diff-virtual-lines[data-range]');
+        return {x: x + width / 2, y: y + height / 2, files: document.querySelector('#saved-files').offsetHeight,
+          diff: document.querySelector('#diff-dock').offsetHeight, max: Number(splitter.getAttribute('aria-valuemax')),
+          renderedThrough: Math.max(...Array.from(lines,line=>Number(line.dataset.range.split(':')[1])))};
+      })()`);
+      async function dragSavedFiles(delta) {
+        const {x,y} = await measureStash();
+        await call('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', buttons:1, clickCount:1});
+        await call('Input.dispatchMouseEvent', {type:'mouseMoved', x, y:y+delta, button:'none', buttons:1});
+        await call('Input.dispatchMouseEvent', {type:'mouseReleased', x, y:y+delta, button:'left', buttons:0, clickCount:1});
+      }
+      const beforeResize = await measureStash();
+      await dragSavedFiles(96);
+      const expandedFiles = await measureStash();
+      assert.equal(expandedFiles.files, beforeResize.files + 96);
+      assert.equal(expandedFiles.diff, beforeResize.diff - 96);
+      await until(async () => (await measureStash()).renderedThrough < beforeResize.renderedThrough, 'Diff rows follow the smaller viewport');
+      await dragSavedFiles(-32);
+      const restoredDiff = await measureStash();
+      assert.equal(restoredDiff.files, expandedFiles.files - 32);
+      assert.equal(restoredDiff.diff, expandedFiles.diff + 32);
+      await menuKey('ArrowUp', 38);
+      const keyboardHeight = restoredDiff.files - 16;
+      assert.equal((await measureStash()).files, keyboardHeight);
+      await until(() => readPrefs().paneLayouts?.[current]?.stash?.files === keyboardHeight, 'stash divider height saved');
+      assert.ok((await measureStash()).max > keyboardHeight);
       await act('details-directories:collapse');
       assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), false);
       await click('#diff-dock [data-action="diff-files"]');
       await click('#popover [title="docs/notes.txt"]');
       assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), true);
-      git(repo, 'stash', 'pop');
+      git(repo, 'stash', 'apply');
       await act('tab:changes');
       await exists(byAction('file:working:docs/notes.txt'));
       await act('tab:stash');
@@ -808,9 +842,14 @@ async function run() {
       await click('[data-action^="shelf-rename:"]');
       await field('name', 'Restored shelf');
       await submit();
-      await call('Page.reload');
+      await reload();
       await waitText('#status', 'Local repository');
       await act('tab:stash');
+      await exists(savedSplit);
+      await until(() => evaluate('!!document.querySelector("#diff-dock .diff-virtual-lines[data-range]")'), 'stash Diff restored');
+      assert.equal((await measureStash()).files, keyboardHeight);
+      git(repo, 'stash', 'drop');
+      console.log('PASS saved-files divider resizes both panes by mouse and keyboard, redraws large diffs and restores its saved height');
       await act('storage:shelf');
       await waitText('#workspace', 'Restored shelf');
       await click('[data-action^="shelf-apply:"]');

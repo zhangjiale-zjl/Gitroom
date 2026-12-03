@@ -350,7 +350,11 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .master-row small {color: var(--quiet); overflow-wrap: anywhere}
 .detail-heading {padding: 12px 14px; background: var(--chrome)}
 .detail-heading .button-group {margin-top: 9px}
-.storage-files {max-height: 118px; overflow: auto; background: var(--panel)}
+.storage-body {display: flex; flex: 1; flex-direction: column; min-height: 0}
+.storage-files {flex: none; height: var(--panel-files,auto); max-height: min(var(--panel-files,118px),var(--saved-files-limit,118px)); overflow: auto; background: var(--panel)}
+.storage-body > .pane-splitter {background: var(--chrome); border-top: 1px solid var(--line)}
+.storage-body:has(> .diff[hidden]) > .pane-splitter {display: none}
+.storage-body:has(> .diff[hidden]) > .storage-files {height: auto; max-height: 100%}
 .facts {display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: baseline; gap: 12px 16px; padding: 1px 14px; margin: 16px 0}
 .facts dt {color: var(--quiet)}
 .facts dd {margin: 0; overflow-wrap: anywhere}
