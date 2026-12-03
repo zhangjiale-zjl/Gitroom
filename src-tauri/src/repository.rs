@@ -1,9 +1,10 @@
 use git2::{
-    Delta, Diff, DiffFindOptions, DiffOptions, Oid, Patch, Repository, Sort, Status, StatusOptions,
+    Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, Oid, Patch, Repository, Sort, Status,
+    StatusOptions,
 };
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
@@ -11,6 +12,7 @@ use std::{
 pub type Result<T> = std::result::Result<T, String>;
 pub type File = (char, String, usize, usize);
 pub type Line = (u32, u32, char, String);
+type LineTotals = (usize, usize);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,11 +69,14 @@ pub struct LogPage {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Change {
     path: String,
     index: Option<char>,
     working: Option<char>,
     unmerged: bool,
+    index_totals: Option<LineTotals>,
+    working_totals: Option<LineTotals>,
 }
 
 #[derive(Serialize)]
@@ -263,6 +268,39 @@ impl Reader {
             .renames_head_to_index(true)
             .renames_index_to_workdir(true);
         let statuses = self.git.statuses(Some(&mut options)).map_err(error)?;
+        let mut changed = Status::empty();
+        for entry in statuses.iter() {
+            changed |= entry.status();
+        }
+        let collect = |side, flags, rename| {
+            if !changed.intersects(flags) {
+                return HashMap::new();
+            }
+            self.local_line_totals(side, changed.contains(rename))
+                .unwrap_or_default()
+        };
+        let staged_totals = collect(
+            "index",
+            Status::INDEX_NEW
+                | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_TYPECHANGE,
+            Status::INDEX_RENAMED,
+        );
+        let unstaged_totals = collect(
+            "working",
+            Status::WT_NEW
+                | Status::WT_DELETED
+                | Status::WT_RENAMED
+                | Status::WT_MODIFIED
+                | Status::WT_TYPECHANGE
+                | Status::CONFLICTED,
+            Status::WT_RENAMED,
+        );
+        let totals_for = |totals: &HashMap<_, _>, delta: Option<DiffDelta<'_>>| {
+            totals.get(delta?.old_file().path_bytes()?).copied()
+        };
         let mut entries = Vec::with_capacity(statuses.len());
         for entry in statuses.iter() {
             let Some(path) = entry.path() else {
@@ -297,6 +335,8 @@ impl Reader {
                 index,
                 working,
                 unmerged,
+                index_totals: totals_for(&staged_totals, entry.head_to_index()),
+                working_totals: totals_for(&unstaged_totals, entry.index_to_workdir()),
             });
         }
         Ok(entries)
@@ -491,7 +531,7 @@ impl Reader {
                     filtered
                 }
             }
-            "index" | "working" => self.local_diff(side, path)?,
+            "index" | "working" => self.local_diff(side, diff_options(Some(path)))?,
             _ => return Err("Unsupported Diff view.".into()),
         };
         let index = diff.deltas().position(|delta| {
@@ -521,8 +561,34 @@ impl Reader {
         Ok(diff)
     }
 
-    fn local_diff(&self, side: &str, path: &str) -> Result<Diff<'_>> {
-        let mut options = diff_options(Some(path));
+    fn local_line_totals(&self, side: &str, renames: bool) -> Result<HashMap<Vec<u8>, LineTotals>> {
+        let mut options = diff_options(None);
+        options.context_lines(0);
+        let mut diff = self.local_diff(side, options)?;
+        if renames {
+            diff.find_similar(Some(
+                DiffFindOptions::new()
+                    .renames(true)
+                    .for_untracked(side == "working"),
+            ))
+            .map_err(error)?;
+        }
+        let mut totals = HashMap::with_capacity(diff.deltas().len());
+        for (index, delta) in diff.deltas().enumerate() {
+            if let Some(path) = delta.old_file().path_bytes() {
+                // A path can disappear between the status scan and patch generation.
+                if let Ok(patch) = Patch::from_diff(&diff, index) {
+                    if let Ok(lines) = patch_line_totals(patch.as_ref()) {
+                        totals.insert(path.to_vec(), lines);
+                    }
+                }
+            }
+        }
+        Ok(totals)
+    }
+
+    fn local_diff(&self, side: &str, mut options: DiffOptions) -> Result<Diff<'_>> {
+        options.include_typechange(true);
         if side == "index" {
             let tree = self
                 .git
@@ -582,6 +648,16 @@ fn diff_options(path: Option<&str>) -> DiffOptions {
     options
 }
 
+fn patch_line_totals(patch: Option<&Patch<'_>>) -> Result<LineTotals> {
+    match patch {
+        Some(patch) => patch
+            .line_stats()
+            .map(|(_, added, removed)| (added, removed))
+            .map_err(error),
+        None => Ok((0, 0)),
+    }
+}
+
 fn file_patch<'repo>(diff: &Diff<'repo>, index: usize) -> Result<(File, Option<Patch<'repo>>)> {
     let delta = diff.get_delta(index).ok_or("Diff file disappeared.")?;
     let path = delta
@@ -597,10 +673,7 @@ fn file_patch<'repo>(diff: &Diff<'repo>, index: usize) -> Result<(File, Option<P
         _ => 'M',
     };
     let patch = Patch::from_diff(diff, index).map_err(error)?;
-    let (_, added, removed) = match &patch {
-        Some(patch) => patch.line_stats().map_err(error)?,
-        None => (0, 0, 0),
-    };
+    let (added, removed) = patch_line_totals(patch.as_ref())?;
     let item = (
         kind,
         path.to_string_lossy().replace('\\', "/"),

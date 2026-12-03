@@ -42,10 +42,12 @@ export function buildRepository(snapshot: Snapshot, commits: Commit[], files: Fi
       const key = diffKey(side, null, change.path);
       const patch = diffs.get(key);
       const loading = !diffs.has(key);
-      const item: File = patch?.item ?? [kind, change.path, 0, 0];
+      const totals = (side === 'index' ? change.indexTotals : change.workingTotals) ??
+        (patch && [patch.item[2], patch.item[3]]);
+      const item: File = [kind, change.path, totals?.[0] ?? 0, totals?.[1] ?? 0];
       const hunks: LocalHunk[] = (patch?.hunks.length ? patch.hunks : [{ lines: [] }])
         .map((hunk, index) => ({ ...hunk, index, staged: side === 'index', pending: loading }));
-      return [{ item, side, hunks, pending: loading }];
+      return [{ item, side, hunks, pending: loading, totals: totals ?? null }];
     });
     const item: File = parts[0]?.item ?? ['M', change.path, 0, 0];
     return { item, unmerged: change.unmerged, hunks: parts.flatMap(part => part.hunks), parts };

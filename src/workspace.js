@@ -1149,7 +1149,8 @@ function fileRow(entry, selected=false, depth=0) {
   return `<button type="button" class="file-row ${selected?'selected':''}" data-action="file:${esc(side+':'+path)}"${depth?` style="--depth:${depth}"`:''}
     aria-pressed="${selected}" aria-label="${esc(path)}${entry.side?(entry.side==='index'?' · Staged':' · Unstaged'):''}" title="${esc(path)}">
     <span class="status-letter">${kind}</span><span class="file-name"><span class="basename ellipsis">${esc(path.slice(split))}</span>
-    ${depth?'':`<small class="ellipsis">${esc(path.slice(0,split))}</small>`}</span>${counts(...lineTotals(entry))}</button>`;
+    ${depth?'':`<small class="ellipsis">${esc(path.slice(0,split))}</small>`}</span>${entry.totals===null?
+      '<span class="stats" title="Line counts unavailable">—</span>':counts(...lineTotals(entry))}</button>`;
 }
 
 function lineTotals(entry) {

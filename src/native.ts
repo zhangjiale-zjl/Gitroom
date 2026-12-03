@@ -15,7 +15,10 @@ type Worktree = { path: string; branch: string; locked: boolean; missing: boolea
 export type Snapshot = {
   version: number; head: string | null; branch: string | null; unborn: boolean;
   branches: Branch[]; remotes: Remote[]; tags: Record<string, string>;
-  changes: { path: string; index: string | null; working: string | null; unmerged: boolean }[];
+  changes: {
+    path: string; index: string | null; working: string | null; unmerged: boolean;
+    indexTotals: [number, number] | null; workingTotals: [number, number] | null;
+  }[];
   stash: Stash[]; worktrees: Worktree[];
 };
 export type Commit = { oid: string; message: string; body: string; author: string; authored: number; committed: number; parents: string[] };

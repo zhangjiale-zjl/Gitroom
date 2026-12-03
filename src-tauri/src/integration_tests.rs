@@ -224,6 +224,46 @@ fn renamed_file_summary_and_diff_count_only_edited_lines() {
 }
 
 #[test]
+fn status_counts_local_lines_per_side_before_opening_diffs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    let original = (1..=20)
+        .map(|i| format!("original line {i}\n"))
+        .collect::<String>();
+    fs::write(path.join("old.txt"), &original).unwrap();
+    fs::write(path.join("deleted.txt"), "remove one\nremove two").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-m", "Base"]);
+
+    git(path, &["mv", "old.txt", "renamed.txt"]);
+    let staged = original.replace("original line 3\n", "index line\n");
+    fs::write(path.join("renamed.txt"), &staged).unwrap();
+    git(path, &["add", "renamed.txt"]);
+    fs::write(path.join("renamed.txt"), staged + "worktree line\n").unwrap();
+    fs::remove_file(path.join("deleted.txt")).unwrap();
+    fs::write(path.join("新增.txt"), "first\r\nsecond\nthird").unwrap();
+    fs::write(path.join("empty.txt"), "").unwrap();
+    fs::write(path.join("binary.bin"), [0, 1, 2]).unwrap();
+
+    let workspace = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    let changes = serde_json::to_value(workspace.status().unwrap()).unwrap();
+    let files = changes["changes"].as_array().unwrap();
+    let get = |name| files.iter().find(|file| file["path"] == name).unwrap();
+    let renamed = files.iter().find(|file| file["index"] == "R").unwrap();
+    assert_eq!(renamed["indexTotals"], serde_json::json!([1, 1]));
+    assert_eq!(renamed["workingTotals"], serde_json::json!([1, 0]));
+    assert_eq!(
+        get("deleted.txt")["workingTotals"],
+        serde_json::json!([0, 2])
+    );
+    assert_eq!(get("新增.txt")["workingTotals"], serde_json::json!([3, 0]));
+    for name in ["empty.txt", "binary.bin"] {
+        assert_eq!(get(name)["workingTotals"], serde_json::json!([0, 0]));
+    }
+}
+
+#[test]
 fn native_workflow_reads_empty_repository_and_untracked_files() {
     let root = tempfile::tempdir().unwrap();
     initialize(root.path());

@@ -456,6 +456,15 @@ async function run() {
     await verifyBranchControls();
     await click('[data-action="tab:changes"]');
     await waitText('#workspace', '.txt');
+    const checkLocalLines = async (side, file, expected) => {
+      const selector = '.changes-workspace [data-action=' + JSON.stringify('file:' + side + ':' + file) + '] .stats > span';
+      await until(async () => {
+        const [added, removed] = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}),
+          node => Number(node.textContent.slice(1)))`);
+        return added === expected[0] && removed === expected[1];
+      }, 'line counts for ' + side + ':' + file);
+    };
+    await checkLocalLines('working', 'engine file.txt', [2, 2]);
     await until(
       () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===2'),
       'two worktree hunks',
@@ -468,6 +477,8 @@ async function run() {
     );
     assert.match(git(repo, 'diff', '--cached'), /updated first hunk/);
     assert.doesNotMatch(git(repo, 'diff', '--cached'), /updated second hunk/);
+    await checkLocalLines('index', 'engine file.txt', [1, 1]);
+    await checkLocalLines('working', 'engine file.txt', [1, 1]);
     await evaluate(
       '(()=>{const field=document.querySelector("#commit-message");field.value="Desktop verified commit";field.dispatchEvent(new Event("input",{bubbles:true}));})()',
     );
@@ -489,7 +500,11 @@ async function run() {
     await click('[data-action="tab:changes"]');
     fs.writeFileSync(path.join(repo, 'watched.txt'), 'watcher\n');
     await waitText('#workspace', 'watched.txt');
+    await checkLocalLines('working', 'watched.txt', [1, 0]);
+    fs.appendFileSync(path.join(repo, 'watched.txt'), 'second line\n');
+    await checkLocalLines('working', 'watched.txt', [2, 0]);
     await waitText('.diff-file-button', 'engine file.txt');
+    console.log('PASS Changes counts staged and unstaged lines separately and refreshes untracked rows before opening their diffs');
     await until(
       () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===1'),
       'remaining hunk',
@@ -531,6 +546,20 @@ async function run() {
         'JSON.stringify({toast:document.querySelector("#toast")?.textContent,dialog:document.querySelector("#dialog[open]")?.innerText,console:document.querySelector("#console-output, .xterm-rows")?.innerText?.slice(-700)})',
       );
     await phaseTwo();
+    const generated = path.join(repo,'generated');
+    fs.mkdirSync(generated);
+    const source = Array.from({length:16}, (_, index) => 'generated line ' + (index + 1)).join('\n') + '\n';
+    for (let index = 0; index < 1335; index++) {
+      fs.writeFileSync(path.join(generated, `build-${String(index).padStart(4,'0')}.cmake`), source);
+    }
+    const started = performance.now();
+    await click('[data-action="tab:changes"]');
+    await until(() => evaluate(`(() => {
+      const files = [...document.querySelectorAll('[data-action^="file:working:generated/"]')];
+      return files.length === 1335 && files.every(row => row.querySelector('.stats .plus')?.textContent === '+16' &&
+        row.querySelector('.stats .minus')?.textContent === '−0');
+    })()`), '1335 untracked rows have complete line counts');
+    console.log(`PASS 1335 untracked files show +16/−0 without selecting each file (${Math.round(performance.now() - started)} ms)`);
     async function verifyBranchControls() {
       await click('#branch-favorites');
       await waitText('#tree-items', 'linked-alias');
