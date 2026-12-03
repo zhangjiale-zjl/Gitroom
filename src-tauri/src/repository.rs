@@ -496,13 +496,41 @@ impl Reader {
         })
     }
 
+    pub fn tracked_paths(&self) -> Result<Vec<String>> {
+        let mut index = self.git.index().map_err(error)?;
+        index.read(true).map_err(error)?;
+        Ok(index
+            .iter()
+            .filter_map(|entry| String::from_utf8(entry.path).ok())
+            .collect())
+    }
+
     pub fn path_history(&self, path: &str, revisions: &[String]) -> Result<Vec<String>> {
         if revisions.len() > 300 {
             return Err("Path history accepts up to 300 revisions.".into());
         }
+        let path = Path::new(path);
+        let at_path = |tree: git2::Tree<'_>| {
+            tree.get_path(path)
+                .ok()
+                .map(|entry| (entry.id(), entry.filemode()))
+        };
         let mut matches = Vec::new();
         for revision in revisions {
-            if self.revision_diff(revision, Some(path))?.deltas().len() != 0 {
+            let id = Oid::from_str(revision).map_err(error)?;
+            let commit = self.git.find_commit(id).map_err(error)?;
+            let after = at_path(commit.tree().map_err(error)?);
+            let before = if commit.parent_count() == 0 {
+                None
+            } else {
+                at_path(
+                    commit
+                        .parent(0)
+                        .and_then(|parent| parent.tree())
+                        .map_err(error)?,
+                )
+            };
+            if before != after {
                 matches.push(revision.clone());
             }
         }

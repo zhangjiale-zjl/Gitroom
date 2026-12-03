@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { directoryOptions, directorySections } from './directory-tree';
 
 export const workspaceTool = (id, request) => invoke('workspace_tool', { id, request });
 
@@ -18,6 +19,7 @@ export function advancedWorkspace({
   record,
   esc,
   button,
+  icon,
   field,
 }) {
   let activeForm,
@@ -67,21 +69,17 @@ export function advancedWorkspace({
     }
   }
   const paths = () => project().native.snapshot.changes.map((item) => item.path);
+  const pathSections = (items, pathFor, leaf) => directorySections(items, pathFor, leaf, esc, icon('folder', 'sm'));
+  const listedPaths = files => pathSections(files,path=>path,(path,name)=>
+    `<div class="path-label" title="${esc(path)}">${esc(name)}</div>`);
   function checklist(selected = []) {
+    const checked = new Set(selected);
     return (
       '<fieldset><legend>Changed files</legend>' +
-      paths()
-        .map(
-          (path) =>
-            '<label class="file-choice"><input type="checkbox" name="paths" value="' +
-            esc(path) +
-            '" ' +
-            (selected.includes(path) ? 'checked' : '') +
-            '>' +
-            esc(path) +
-            '</label>',
-        )
-        .join('') +
+      pathSections(paths(),path=>path,(path,name)=>
+        `<label class="file-choice" title="${esc(path)}">
+          <input type="checkbox" name="paths" value="${esc(path)}" aria-label="${esc(path)}"${checked.has(path)?' checked':''}>
+          <span class="ellipsis">${esc(name)}</span></label>`) +
       '</fieldset>'
     );
   }
@@ -92,9 +90,9 @@ export function advancedWorkspace({
         ([name, files]) =>
           '<section class="change-group"><strong>' +
           esc(name) +
-          '</strong><ul>' +
-          files.map((path) => '<li>' + esc(path) + '</li>').join('') +
-          '</ul><div class="button-group">' +
+          '</strong>' +
+          listedPaths(files) +
+          '<div class="button-group">' +
           action('list-move:' + name, 'Assign files…') +
           action('list-commit:' + name, 'Commit list…') +
           action('list-rename:' + name, 'Rename…') +
@@ -113,11 +111,9 @@ export function advancedWorkspace({
     const current = project(),
       items = await read({ op: 'modules' });
     if (project() !== current) return;
-    const body = items
-      .map(
-        (item) =>
-          '<section class="change-group"><strong>' +
-          esc(item.path) +
+    const body = pathSections(items,item=>item.path,(item,name)=>
+          '<section class="change-group"><strong title="' + esc(item.path) + '">' +
+          esc(name) +
           '</strong><p>' +
           esc(item.url || '') +
           '</p><p>Index <code>' +
@@ -129,9 +125,7 @@ export function advancedWorkspace({
           '</p><div class="button-group">' +
           action('module-update:' + item.path, 'Initialize / Update') +
           action('module-sync:' + item.path, 'Sync URL') +
-          '</div></section>',
-      )
-      .join('');
+          '</div></section>');
     modal('Submodules', 'layers', body || '<p>No submodules in this worktree.</p>');
   }
   function conflicts(text) {
@@ -309,11 +303,7 @@ export function advancedWorkspace({
       dialog(
         'list-commit',
         'Commit changelist · ' + name,
-        '<ul>' +
-          view()
-            .lists[name].map((path) => '<li>' + esc(path) + '</li>')
-            .join('') +
-          '</ul>' +
+        listedPaths(view().lists[name]) +
           field('Commit message', 'message'),
         'Commit files',
         (d) => mutate({ op: 'listCommit', name, message: d.get('message') }),
@@ -370,11 +360,9 @@ export function advancedWorkspace({
         'native-worktree',
         'New worktree',
         field('Absolute directory', 'path') +
-          select(
-            'branch',
-            'Branch',
-            branches.map((b) => [b, b]),
-          ),
+          '<label class="dialog-label">Branch<select name="branch">' +
+          directoryOptions(branches,esc) +
+          '</select></label>',
         'Create',
         (d) => mutate({ op: 'worktreeAdd', branch: d.get('branch'), path: d.get('path') }),
       );
@@ -495,10 +483,8 @@ export function advancedWorkspace({
             action('operation-abort', 'Abort')
           : '') +
         '</div>' +
-        project()
-          .native.snapshot.changes.filter((i) => i.unmerged)
-          .map((i) => action('resolve-file:' + i.path, 'Resolve ' + i.path))
-          .join('')
+        pathSections(project().native.snapshot.changes.filter(item=>item.unmerged),item=>item.path,
+          (item,name)=>button('resolve-file:'+item.path,'','Resolve '+name,'title="'+esc(item.path)+'"'))
       );
     },
     shelfPanel(renderMaster, masterRow) {

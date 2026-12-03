@@ -3,6 +3,7 @@ import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
+import { directoryTree, orderedDirectories, renderDirectoryTree, directoryOptions, directorySections } from './directory-tree';
 
 const iconPaths = {
   logo:'<path d="M7 7v10m0-5h6a4 4 0 0 0 4-4V7"/><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="5" r="2"/>',
@@ -446,8 +447,8 @@ function diffEntries() {
   if(state.tab==='changes') {
     const entries=changeEntries();
     if(!changesLayout().groupFiles) return entries;
-    const flatten=node=>orderedFileFolders(node).flatMap(([,folder])=>flatten(folder)).concat(node.files);
-    return ['index','working'].flatMap(side=>flatten(fileDirectoryTree(entries.filter(entry=>entry.side===side))));
+    const flatten=node=>orderedDirectories(node).flatMap(([,folder])=>flatten(folder)).concat(node.items.map(({item})=>item));
+    return ['index','working'].flatMap(side=>flatten(directoryTree(entries.filter(entry=>entry.side===side),entry=>entry.item[1])));
   }
   if(state.tab==='stash') return storageEntry()?.files||[];
   if(state.tab!=='log'||!visibleRows().length) return [];
@@ -592,45 +593,28 @@ const favoriteActionLabel=favorite=>favorite?'Remove from Favorites':'Add to Fav
 const branchDirectory=(kind,source,path)=>`folder:${kind}:${source}:${path}`;
 const compareBranchNames=new Intl.Collator(undefined,{numeric:true}).compare;
 
-function renderBranchNodes(names,kind,source,depth,query,matches) {
+function renderRefNodes(names,kind,source,depth,query,matches) {
   const {groupBranches,showOnlyFavorites,favoriteBranches}=branchTreeLayout();
-  const root=new Map();
-  for(const name of names) {
-    const ref=kind==='local'?'local:'+name:remoteRef(source,name);
-    const favorite=favoriteBranches.has(ref), current=isCurrentBranchRef(ref);
-    if(!matches(filterLabel('branch',ref))||showOnlyFavorites&&!favorite) continue;
-    const parts=groupBranches?name.split('/'):[name];
-    const label=parts.pop();
-    let nodes=root, path='';
-    for(const part of parts) {
-      path+=(path?'/':'')+part;
-      const key=part+'/';
-      if(!nodes.has(key)) nodes.set(key,{label:part,path,children:new Map()});
-      nodes=nodes.get(key).children;
-    }
-    nodes.set(label,{label,ref,current});
-  }
-  const render=(nodes,level)=>[...nodes.values()].sort((a,b)=>{
-    if(Boolean(a.children)!==Boolean(b.children)) return a.children?-1:1;
-    return compareBranchNames(a.label,b.label);
-  })
-    .map(({label,ref,current,path,children})=>children?
-      treeGroup(branchDirectory(kind,source,path),label,'folder',render(children,level+1),level,query,path):
-      treeRow(ref,label,'branch',level,current)).join('');
-  return render(root,depth);
+  const refs=[...names].sort(compareBranchNames).map(name=>({
+    name,ref:kind==='remote'?remoteRef(source,name):kind+':'+name
+  })).filter(({ref})=>matches(filterLabel('branch',ref))&&(!showOnlyFavorites||favoriteBranches.has(ref)));
+  const leaf=({ref},label,level)=>treeRow(ref,label,kind==='tag'?'tag':'branch',level,isCurrentBranchRef(ref));
+  if(!groupBranches) return refs.map(item=>leaf(item,item.name,depth)).join('');
+  return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children)=>
+    treeGroup(branchDirectory(kind,source,path),label,'folder',children(),level,query,path),leaf,depth);
 }
 
 function renderTree() {
   const query=state.refQuery.trim().toLowerCase(), data=repo();
   const {showOnlyFavorites}=branchTreeLayout();
   const match=name=>name.toLowerCase().includes(query);
-  const local=renderBranchNodes(Object.keys(data.heads),'local','',1,query,match);
+  const local=renderRefNodes(Object.keys(data.heads),'local','',1,query,match);
   const remote=[...data.remotes].sort((a,b)=>compareBranchNames(a.name,b.name)).map(({name,url,branches})=>{
-    const content=renderBranchNodes(Object.keys(branches),'remote',name,2,query,match);
+    const content=renderRefNodes(Object.keys(branches),'remote',name,2,query,match);
     if((query||showOnlyFavorites)&&!content) return '';
     return treeGroup('remote-source:'+name,name,'cloud',content,1,query,url);
   }).join('');
-  const tags=Object.keys(data.tags).filter(match).sort(compareBranchNames).map(name=>treeRow('tag:'+name,name,'tag',1)).join('');
+  const tags=renderRefNodes(Object.keys(data.tags),'tag','',1,query,match);
   const section=(name,glyph,content)=>(query||showOnlyFavorites)&&!content?'':treeGroup('section:'+name,name,glyph,content,undefined,query);
   const shortcuts=query?'':treeRow('all','All branches','layers')+treeRow('head','HEAD (Current Branch)','target');
   const content=section('Local','branch',local)+section('Remotes','cloud',remote)+(showOnlyFavorites?'':section('Tags','tag',tags));
@@ -652,6 +636,7 @@ function branchGroupActions() {
     }
   };
   addDirectories('local','',repo().heads);
+  addDirectories('tag','',repo().tags);
   for(const {name,branches} of repo().remotes) {
     actions.add('remote-source:'+name);
     addDirectories('remote',name,branches);
@@ -1347,33 +1332,16 @@ function handlePaneKey(event) {
   return true;
 }
 
-function fileDirectoryTree(files) {
-  const root={folders:new Map(),files:[]};
-  for(const entry of files) {
-    let node=root, path='';
-    for(const name of entry.item[1].split('/').slice(0,-1)) {
-      path+=(path?'/':'')+name;
-      if(!node.folders.has(name)) node.folders.set(name,{path,folders:new Map(),files:[]});
-      node=node.folders.get(name);
-    }
-    node.files.push(entry);
-  }
-  return root;
-}
-
-const orderedFileFolders=node=>[...node.folders.entries()].sort(([a],[b])=>a.localeCompare(b));
-
 function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
   if(!groupFiles) return files.map(entry=>fileRow(entry,isSelected(entry))).join('');
   const collapsed=new Set(collapsedDirectories);
-  const render=(node,depth)=>orderedFileFolders(node).map(([name,folder])=>{
-    const expanded=!collapsed.has(folder.path);
-    return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(folder.path)}"
-      style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(folder.path)}">
+  return renderDirectoryTree(directoryTree(files,entry=>entry.item[1]),(name,path,depth,children)=>{
+    const expanded=!collapsed.has(path);
+    return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(path)}"
+      style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(path)}">
       ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span></button>
-      ${expanded?`<div role="group" aria-label="${esc(folder.path)}">${render(folder,depth+1)}</div>`:''}`;
-  }).join('')+node.files.map(entry=>fileRow(entry,isSelected(entry),depth)).join('');
-  return render(fileDirectoryTree(files),0);
+      ${expanded?`<div role="group" aria-label="${esc(path)}">${children()}</div>`:''}`;
+  },(entry,name,depth)=>fileRow(entry,isSelected(entry),depth));
 }
 
 function renderCommitFiles(files,selected) {
@@ -1860,7 +1828,7 @@ function rememberLogScroll() {
   if(table&&!$('log').hidden) state.logScroll={top:table.scrollTop,left:table.scrollLeft};
 }
 
-const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,button:btn,field:(...args)=>textField(...args)});
+const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,icon,button:btn,field:(...args)=>textField(...args)});
 
 function renderChangeFiles(files,selected,side) {
   const {groupFiles,collapsed}=changesLayout();
@@ -1953,7 +1921,8 @@ function renderStorage() {
   const files=entry?diffEntries():[], selection=selectedEntry(files);
   const detail=entry?`<header class="detail-heading"><h1>${esc(entry.name)}</h1><p>${entry.branch?esc(entry.branch)+' · ':''}${entry.date?esc(entry.date)+' · ':''}${files.length} ${files.length===1?'file':'files'}</p>
     <div class="button-group">${storageActions().map(([id,label])=>btn(id,'',label)).join('')}</div></header>
-    <div class="files storage-files" aria-label="Saved files">${files.map(file=>fileRow(file,file===selection)).join('')}</div>
+    <div class="files storage-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
+      file=>fileRow(file,file===selection))}</div>
     <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
   renderMaster('Saved changes',glyph,iconBtn(stashes?'stash-new':'shelf-new','plus',stashes?'New stash':'New shelf patch'),list,detail);
   renderDiff();
@@ -2474,6 +2443,11 @@ function checkoutAndRebase(ref) {
   if(checkout(ref)) integrate('rebase',old,base);
 }
 
+const groupedPaths=(items,pathFor,leaf)=>directorySections(items,pathFor,leaf,esc,icon('folder','sm'));
+const comparisonFiles=(items,pathFor,details=()=> '')=>`<div class="comparison-list">
+  ${groupedPaths(items,pathFor,(item,name)=>`<div class="comparison-entry"><code title="${esc(pathFor(item))}">${esc(name)}</code>${details(item)}</div>`)}
+</div>`;
+
 function compareBranch(ref,working=false) {
   const target=refIndex(ref);
   if(target===undefined) return;
@@ -2487,13 +2461,12 @@ function compareBranch(ref,working=false) {
   let foot='';
   if(working) {
     const committedPaths=[...new Set([...localOnly,...targetOnly].flatMap(row=>row.files.map(item=>item[1])))].sort();
-    const list=items=>`<ul class="comparison-list">${items.join('')}</ul>`;
     const changes=changeEntries();
     content+=`<section class="comparison-group"><h3>Files touched by branch differences (${committedPaths.length})</h3>
-      ${committedPaths.length?list(committedPaths.map(path=>`<li><code>${esc(path)}</code></li>`)):'<p>No files touched by unique commits.</p>'}
+      ${committedPaths.length?comparisonFiles(committedPaths,path=>path):'<p>No files touched by unique commits.</p>'}
       <h3>Working tree changes (${repo().changes.length} files)</h3>
-      ${changes.length?list(changes.map(entry=>`<li><code>${esc(entry.item[1])}</code>
-        <small>${entry.side==='index'?'Staged':'Unstaged'}</small>${counts(...lineTotals(entry))}</li>`)):'<p>Working tree is clean.</p>'}</section>`;
+      ${changes.length?comparisonFiles(changes,entry=>entry.item[1],entry=>
+        `<small>${entry.side==='index'?'Staged':'Unstaged'}</small>${counts(...lineTotals(entry))}`):'<p>Working tree is clean.</p>'}</section>`;
     if(changes.length) foot=btn('open-working-changes','diff','View Working Tree Diff');
   } else {
     content+=revisions(name,targetOnly)+revisions(current,localOnly);
@@ -2710,9 +2683,8 @@ function rewriteSelectedCommits(id,values,error) {
 function compareSelectedCommits(rows) {
   if(rows.length!==2) return;
   const [before,after]=rows, files=revisionChanges(before.index,after.index);
-  const changes=files.map(entry=>`<li><code>${esc(entry.item[1])}</code>${counts(...lineTotals(entry))}</li>`).join('');
   modal('Compare Selected Commits','diff',`<p>${esc(revisionLabel(before))} → ${esc(revisionLabel(after))}</p>
-    ${changes?`<ul class="comparison-list">${changes}</ul>`:'<p>No file differences.</p>'}`);
+    ${files.length?comparisonFiles(files,entry=>entry.item[1],entry=>counts(...lineTotals(entry))):'<p>No file differences.</p>'}`);
 }
 
 function canPushRevision(row,rows=rowsFor(p())) {
@@ -2855,7 +2827,7 @@ function revisionFilePreview(lines) {
 function openRevisionFiles(row) {
   const files=revisionFiles(row), paths=[...files.keys()].sort();
   const content=paths.length?`<label class="dialog-label">File<select id="revision-file" data-revision="${row.hash}">
-    ${paths.map(path=>`<option>${esc(path)}</option>`).join('')}</select></label>
+    ${directoryOptions(paths,esc,paths[0])}</select></label>
     <pre id="revision-preview" class="revision-preview" tabindex="0" aria-label="File preview">${esc(revisionFilePreview(files.get(paths[0])))}</pre>`:
     '<p>No files at this revision.</p>';
   modal('Show Repository at Revision','folder',`<p>${esc(revisionLabel(row))}</p>${content}`);
@@ -2870,10 +2842,10 @@ function compareRevision(row) {
     groups.push([entry.side==='index'?'Staged':'Unstaged',entry]);
     summary.set(path,groups);
   }
-  const items=[...summary].sort(([a],[b])=>a.localeCompare(b)).map(([path,groups])=>`<li><code>${esc(path)}</code>
-    ${groups.map(([label,entry])=>`<small>${label}</small>${counts(...lineTotals(entry))}`).join('')}</li>`).join('');
+  const items=[...summary].sort(([a],[b])=>a.localeCompare(b));
   modal('Compare with Local','diff',`<p>${esc(revisionLabel(row))} · ${summary.size} changed file(s)</p>
-    ${items?`<ul class="comparison-list">${items}</ul>`:'<p>No differences.</p>'}`);
+    ${items.length?comparisonFiles(items,([path])=>path,([,groups])=>groups.map(([label,entry])=>
+      `<small>${label}</small>${counts(...lineTotals(entry))}`).join('')):'<p>No differences.</p>'}`);
 }
 
 function openCommitOperation(id,row) {
@@ -3215,15 +3187,41 @@ function projectMenu() {
 
 function diffFileMenu() {
   const entries=diffEntries(), current=selectedEntry(entries);
-  return entries.map((entry,index)=>{
-    const path=entry.item[1], name=pathName(path), directory=path.slice(0,path.length-name.length);
-    const checked=entry===current, group=entry.side==='index'?'Staged':entry.side==='working'?'Unstaged':'';
-    return `<button type="button" class="pop-item ${checked?'current':''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1"
-      data-action="select-diff-file:${index}" title="${esc(path)}">
-      <span class="menu-mark">${checked?icon('check','sm'):''}</span>
-      <span class="diff-file-label"><strong class="ellipsis">${esc(name)}</strong>${directory?`<small class="ellipsis">${esc(directory)}</small>`:''}</span>
-      ${group?`<span class="diff-file-group">${group}</span>`:''}</button>`;
+  const items=entries.map((entry,index)=>({path:entry.item[1],index,side:entry.side,checked:entry===current}));
+  const render=files=>pathMenuTree(files,({item,name,depth})=>
+    pathMenuChoice('select-diff-file:'+item.index,name,item.path,item.checked,'diff',depth));
+  if(state.tab!=='changes') return render(items);
+  return [['index','Staged'],['working','Unstaged']].map(([side,label])=>{
+    const files=items.filter(item=>item.side===side);
+    return files.length?`<div class="pop-heading">${label}</div>${render(files)}`:'';
   }).join('');
+}
+
+function pathMenuChoice(action,label,path,checked,glyph,depth=0) {
+  return `<button type="button" class="pop-item path-menu-row ${checked?'current':''}" role="menuitemradio"
+    aria-checked="${checked}" aria-label="${esc(path)}" title="${esc(path)}" style="--depth:${depth}"
+    data-action="${esc(action)}">${icon(checked?'check':glyph,'sm')}<span class="ellipsis">${esc(label)}</span></button>`;
+}
+
+function pathMenuFolder(name,path,depth,expanded,children,glyph='folder') {
+  return `<button type="button" class="pop-item path-menu-row menu-directory" data-action="menu-directory"
+    title="${esc(path)}" aria-expanded="${expanded}" style="--depth:${depth}">
+    ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(name)}</span></button>
+    <div class="menu-subtree" role="group" aria-label="${esc(path)}"${expanded?'':' hidden'}>${children}</div>`;
+}
+
+function pathMenuTree(items,leaf,{depth=0,activePath=items.find(item=>item.checked)?.path,directoryChoice}={}) {
+  return renderDirectoryTree(directoryTree(items,item=>item.path),(name,path,level,children)=>
+    pathMenuFolder(name,path,level,activePath===path||Boolean(activePath?.startsWith(path+'/')),
+      (directoryChoice?.(path,level+1)||'')+children()),
+    (item,name,level)=>leaf({item,name,depth:level}),depth);
+}
+
+function setMenuDirectory(button,expanded) {
+  button.setAttribute('aria-expanded',expanded);
+  button.firstElementChild.outerHTML=icon(expanded?'chevron':'right','xs');
+  button.nextElementSibling.hidden=!expanded;
+  positionMenu(activeMenu.anchor,activeMenu.point);
 }
 
 function positionMenu(anchor, point) {
@@ -3247,15 +3245,62 @@ const logLabels={
   mine:'My commits',merges:'Dim merge commits',current:'Current branch history',unpicked:'Dim other history'
 };
 
-function optionsFor(key) {
+function branchFilterMenu() {
+  const chosen=state.branch;
+  const choice=(value,label,depth,glyph)=>pathMenuChoice('set-filter:branch:'+value,label,filterLabel('branch',value),chosen===value,glyph,depth);
+  const refs=(names,prefix,glyph,level)=>pathMenuTree(names.sort(compareBranchNames).map(path=>({
+    path,value:prefix+path,checked:chosen===prefix+path
+  })),({item,name,depth})=>choice(item.value,name,depth,glyph),{depth:level});
+  const section=(label,content)=>content?`<div class="pop-heading">${label}</div>${content}`:'';
+  const remotes=[...repo().remotes].sort((a,b)=>compareBranchNames(a.name,b.name)).filter(remote=>Object.keys(remote.branches).length);
+  return choice('all','Any branch',0,'layers')+choice('head','HEAD (Current Branch)',0,'target')+
+    section('Local',refs(Object.keys(repo().heads),'local:','branch',0))+
+    section('Remotes',remotes.map(({name,branches})=>pathMenuFolder(name,name,0,chosen.startsWith('remote:'+name+':'),
+      refs(Object.keys(branches),'remote:'+name+':','branch',1),'cloud')).join(''))+
+    section('Tags',refs(Object.keys(repo().tags),'tag:','tag',0))+popSeparator+popItem('branch-expression','Branch expression…','branch');
+}
+
+function pathFilterMenu(paths) {
+  const choice=(value,label,path,depth,glyph)=>pathMenuChoice('set-filter:path:'+value,label,path,state.path===value,glyph,depth);
+  return choice('','Any path','Any path',0,'layers')+pathMenuTree([...new Set(paths)].sort(compareBranchNames).map(path=>({path})),
+    ({item,name,depth})=>choice(item.path,name,item.path,depth,'diff'),{
+      activePath:state.path,directoryChoice:(path,depth)=>choice(path,'All files in '+path.split('/').at(-1)+'/',path,depth,'filter')
+    });
+}
+
+function filterMenu(key,tracked=[]) {
+  if(key==='branch') return branchFilterMenu();
   const rows=rowsFor(p());
-  if(key==='branch') return ['all','head',...Object.keys(repo().heads).map(name=>'local:'+name),
-    ...repo().remotes.flatMap(({name,branches})=>Object.keys(branches).map(branch=>remoteRef(name,branch))),
-    ...Object.keys(repo().tags).map(name=>'tag:'+name)];
-  if(key==='author') return ['',...new Set(rows.map(row=>row.author))];
-  if(key==='date') return ['',...new Set(rows.map(rowDate))];
-  const paths=new Set(rows.flatMap(row=>row.files.map(item=>item[1])));
-  return ['',...new Set([...paths].map(path=>path.split('/')[0])),...paths].filter((path,i,list)=>list.indexOf(path)===i);
+  if(key==='path') return pathFilterMenu(tracked.concat(
+    p().native?.snapshot.changes.map(change=>change.path)||[],rows.flatMap(row=>row.files.map(item=>item[1]))));
+  const values=key==='author'?rows.map(row=>row.author):rows.map(rowDate);
+  return ['',...new Set(values)].map(option=>
+    popItem('set-filter:'+key+':'+option,option||'Any '+key,state[key]===option?'check':'')).join('');
+}
+
+function openPathFilter(anchor) {
+  const project=p(), model=project.native, version=model.snapshot.version, key='filter:path';
+  if(model.pathOptions?.version!==version) {
+    const batch={version};
+    batch.pending=native.trackedPaths(project.id).then(paths=>batch.paths=paths).catch(()=>{
+      if(model.pathOptions===batch) delete model.pathOptions;
+      return [];
+    });
+    model.pathOptions=batch;
+  }
+  const {paths,pending}=model.pathOptions;
+  openMenu(key,anchor,paths?filterMenu('path',paths):
+    pathFilterMenu([])+'<div class="pop-heading" role="status">Loading paths…</div>');
+  if(paths||!activeMenu) return;
+  const menu=activeMenu;
+  void pending.then(paths=>{
+    if(activeMenu!==menu||p()!==project) return;
+    closeMenu();
+    const source=anchor.isConnected?anchor:document.querySelector('[data-action="filter:path"]');
+    if(!source) return;
+    if(version!==model.snapshot.version) openPathFilter(source);
+    else openMenu(key,source,filterMenu('path',paths));
+  });
 }
 
 function rememberSearch(query=state.q,project=state.project) {
@@ -3283,9 +3328,10 @@ function searchHistoryMenu() {
 }
 
 function branchMenu() {
-  return '<div class="pop-heading">Check out branch</div>'+Object.keys(repo().heads).map(name=>
-    popItem('checkout:'+name,name,name===branchName()?'check':'branch')).join('')+
-    '<div class="pop-sep" role="separator"></div>'+popItem('branch-new','New branch…','plus');
+  const branches=Object.keys(repo().heads).sort(compareBranchNames).map(path=>({path,checked:!detached()&&path===branchName()}));
+  return '<div class="pop-heading">Check out branch</div>'+pathMenuTree(branches,({item,name,depth})=>
+    pathMenuChoice('checkout:'+item.path,name,item.path,item.checked,'branch',depth))+
+    popSeparator+popItem('branch-new','New branch…','plus');
 }
 
 function closeMenu(restore=false) {
@@ -3321,8 +3367,9 @@ function openMenu(key,anchor,html,search=false,point) {
   menu.hidden=false;
   menu.scrollTo({top:0,behavior:'instant'});
   positionMenu(anchor,point);
-  if(diffFiles) menu.querySelector('[aria-checked=true]')?.focus();
-  else menu.querySelector('input,button:not(:disabled)')?.focus({preventScroll:true});
+  const selectable=diffFiles||['quick-branches','filter:branch','filter:path'].includes(key);
+  const selected=selectable?menu.querySelector('[aria-checked=true]'):null;
+  (selected||menu.querySelector('input,button:not(:disabled)'))?.focus({preventScroll:!selected});
 }
 
 function modal(title,glyph,content,foot='') {
@@ -3351,7 +3398,7 @@ const opValue=(name,value)=>`<input type="hidden" name="${name}" value="${esc(va
 const textField=(label,name,placeholder='',value='')=>`<label class="dialog-label">${label}
   <input name="${name}" type="text" required autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(value)}"></label>`;
 const selectField=(label,name,values)=>`<label class="dialog-label">${label}<select name="${name}" required>
-  ${values.map(value=>`<option>${esc(value)}</option>`).join('')}</select></label>`;
+  ${directoryOptions(values,esc)}</select></label>`;
 
 function manageRemotes() {
   const list=repo().remotes.map(({name,url})=>`<li><span class="remote-address"><strong>${esc(name)}</strong><code>${esc(url)}</code></span>
@@ -3669,6 +3716,9 @@ function selectFile(side,path,scroll=false) {
     const selected=row.dataset.action===action;
     row.classList.toggle('selected',selected);
     row.setAttribute('aria-pressed',selected);
+    if(selected) {
+      for(let folder=row.closest('.path-details');folder;folder=folder.parentElement.closest('.path-details')) folder.open=true;
+    }
     if(selected&&scroll) row.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   renderDiff();
@@ -3770,6 +3820,7 @@ function runAction(action,source,clickCount=0,modifiers) {
   const colon=action.indexOf(':'), key=colon<0?action:action.slice(0,colon), value=colon<0?'':action.slice(colon+1);
   const inMenu=$('popover').contains(source||null);
   if(key==='diff-files') {openMenu(key,source,diffFileMenu());return;}
+  if(key==='menu-directory') {setMenuDirectory(source,source.getAttribute('aria-expanded')!=='true');return;}
   if(key==='branch-options') {openMenu(key,source,branchOptions());return;}
   if(key==='search-history') {openMenu(key,source,searchHistoryMenu());return;}
   if(key==='checkout-picker') {openMenu('quick-branches',activeMenu?.anchor,branchMenu());return;}
@@ -3780,9 +3831,8 @@ function runAction(action,source,clickCount=0,modifiers) {
       popItem('projects','Recent projects…','history')+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
       popSeparator+popItem('settings','Settings…','settings'));
-    else if(key==='filter') openMenu(action,source,optionsFor(value).map(option=>
-      popItem('set-filter:'+value+':'+option,option&&option!=='all'?filterLabel(value,option):'Any '+value,state[value]===option?'check':'')).join('')+
-      (value==='branch'?popSeparator+popItem('branch-expression','Branch expression…','branch'):''));
+    else if(key==='filter'&&value==='path'&&p().native) openPathFilter(source);
+    else if(key==='filter') openMenu(action,source,filterMenu(value));
     else openLogMenu(key);
     return;
   }
@@ -3982,7 +4032,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'select-diff-file': {
       const entries=diffEntries(), entry=entries[Number(value)];
-      if(entry&&(entry!==selectedEntry(entries)||state.tab==='changes'||state.tab==='log'&&state.diffCollapsed)) {
+      if(entry&&(entry!==selectedEntry(entries)||['changes','stash'].includes(state.tab)||state.tab==='log'&&state.diffCollapsed)) {
         selectFile(entry.side||'commit',entry.item[1],true);
         activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
       }
@@ -4376,13 +4426,23 @@ document.addEventListener('keydown',event=>{
     if((activeMenu.point||activeMenu.key==='diff-files')&&key==='Tab') {closeMenu(true);return;}
     if(['ArrowUp','ArrowDown'].includes(key)&&!target.matches('input')) {
       event.preventDefault();
-      const buttons=[...$('popover').querySelectorAll('button:not(:disabled)')], index=buttons.indexOf(target), step=key==='ArrowUp'?-1:1;
+      const buttons=[...$('popover').querySelectorAll('button:not(:disabled)')].filter(button=>!button.closest('[hidden]'));
+      const index=buttons.indexOf(target), step=key==='ArrowUp'?-1:1;
       buttons[(index<0&&step<0?buttons.length-1:(index+step+buttons.length)%buttons.length)]?.focus();
+    }
+    if(key==='ArrowRight'&&target.matches('.menu-directory')) {
+      event.preventDefault();setMenuDirectory(target,true);
+      target.nextElementSibling.querySelector('button')?.focus();
+    }
+    if(key==='ArrowLeft'&&target.matches('button')) {
+      const parent=target.closest('.menu-subtree')?.previousElementSibling;
+      if(target.matches('.menu-directory[aria-expanded=true]')) {event.preventDefault();setMenuDirectory(target,false);}
+      else if(parent) {event.preventDefault();parent.focus();}
     }
     if(key==='ArrowDown'&&target.id==='project-search') {event.preventDefault();$('popover').querySelector('button')?.focus();}
     return;
   }
-  if(target.matches('.diff-file-button,.brand,#branch-options,[data-action="search-history"]')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&['ArrowUp','ArrowDown'].includes(key)) {
+  if(target.matches('.diff-file-button,.brand,.branch-quick,#branch-options,[data-action="search-history"]')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&['ArrowUp','ArrowDown'].includes(key)) {
     event.preventDefault();runAction(target.dataset.action,target);return;
   }
   if(target.id==='console-input'&&['ArrowUp','ArrowDown'].includes(key)) {

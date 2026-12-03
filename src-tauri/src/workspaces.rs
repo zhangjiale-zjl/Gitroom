@@ -55,6 +55,15 @@ impl Workspace {
     }
 
     #[cfg(feature = "desktop")]
+    pub fn tracked_paths(&self) -> Result<Vec<String>> {
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        self.reader
+            .lock()
+            .map_err(|err| err.to_string())?
+            .tracked_paths()
+    }
+
+    #[cfg(feature = "desktop")]
     pub fn path_history(
         &self,
         version: u64,

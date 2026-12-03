@@ -39,8 +39,9 @@ const original = Array.from({ length: 44 }, (_, i) => 'line ' + (i + 1)).join('\
 const changed = original
   .replace('line 4\n', 'updated first hunk\n')
   .replace('line 35\n', 'updated second hunk\n');
-fs.mkdirSync(path.join(repo, 'docs'));
+fs.mkdirSync(path.join(repo, 'docs/deep'), {recursive: true});
 fs.writeFileSync(path.join(repo, 'docs/notes.txt'), 'old note\nanchor\n');
+fs.writeFileSync(path.join(repo, 'docs/deep/unchanged.txt'), 'unchanged after the baseline\n');
 fs.writeFileSync(path.join(repo, 'gone.txt'), 'obsolete\nremoved\n');
 fs.writeFileSync(path.join(repo, 'before.txt'), 'renamed without edits\n');
 git(repo, 'add', '.');
@@ -53,6 +54,7 @@ fs.writeFileSync(path.join(repo, 'image.bin'), Buffer.from([0, 1, 2]));
 fs.writeFileSync(path.join(repo, 'engine file.txt'), original);
 git(repo, 'add', '.');
 git(repo, 'commit', '-m', 'Desktop fixture');
+const statsHead = git(repo, 'rev-parse', 'HEAD').trim();
 git(repo, 'remote', 'add', 'origin', pathToFileURL(remote).href);
 git(repo, 'push', '-u', 'origin', 'main');
 const localBranches = ['zulu', 'Alpha', 'docs/alpha', 'docs/sub/z', 'docs/zulu', 'perf/test',
@@ -60,6 +62,7 @@ const localBranches = ['zulu', 'Alpha', 'docs/alpha', 'docs/sub/z', 'docs/zulu',
 const remoteBranches = ['zulu', 'Alpha', 'docs/alpha', 'docs/sub/z', 'perf/test',
   'topic/keep', 'topic/remove', 'other-upstream'];
 for (const name of localBranches) git(repo, 'branch', '--no-track', name, 'HEAD');
+git(repo, 'tag', 'release/stable/v1.0.0');
 git(repo, 'push', 'origin', ...remoteBranches.map(name => 'HEAD:refs/heads/' + name));
 for (const alias of ['linked-alias', 'kept-alias', 'spare-alias']) {
   git(repo, 'branch', '--set-upstream-to=origin/topic/remove', alias);
@@ -383,6 +386,56 @@ async function run() {
     assert.deepEqual(readClose(), {action:'quit',remember:false});
     console.log('PASS hierarchical Settings, search, preserved project history and themes, cross-page Apply, OK and cancellation');
 
+    const menuAction = key => '#popover [data-action=' + JSON.stringify(key) + ']';
+    const menuFolder = (name, scope = '') => '#popover ' + scope +
+      '[data-action="menu-directory"][title=' + JSON.stringify(name) + ']';
+    async function menuKey(key, windowsVirtualKeyCode) {
+      for (const type of ['keyDown','keyUp'])
+        await call('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode});
+    }
+    await click('.branch-quick');
+    const quickItems = await evaluate(`[...document.querySelectorAll('#popover > .path-menu-row')].map(row=>row.textContent.trim())`);
+    assert.deepEqual(quickItems.slice(0, 4), ['docs', 'perf', 'topic', 'Alpha']);
+    assert.equal(await evaluate('document.activeElement.dataset.action'), 'checkout:main');
+    await click(menuFolder('docs'));
+    await menuKey('ArrowRight', 39);
+    assert.equal(await evaluate('document.activeElement.title'), 'docs/sub');
+    await menuKey('ArrowRight', 39);
+    assert.equal(await evaluate('document.activeElement.dataset.action'), 'checkout:docs/sub/z');
+    await menuKey('ArrowLeft', 37);
+    assert.equal(await evaluate('document.activeElement.title'), 'docs/sub');
+    await click(menuAction('checkout:docs/sub/z'));
+    await waitText('.branch-quick', 'docs/sub/z');
+    await click('.branch-quick');
+    assert.equal(await evaluate('document.activeElement.dataset.action'), 'checkout:docs/sub/z');
+    await click(menuAction('checkout:main'));
+    await waitText('.branch-quick', 'main');
+    await waitText('#tree-items [data-action="folder:tag::release/stable"]', 'stable');
+    await click('[data-action="filter:branch"]');
+    await click(menuFolder('origin'));
+    await click(menuFolder('docs', '.menu-subtree[aria-label="origin"] '));
+    await click(menuAction('set-filter:branch:remote:origin:docs/alpha'));
+    await waitText('[data-action="filter:branch"]', 'origin/docs/alpha');
+    await click('#clear-filters');
+    await click('[data-action="filter:branch"]');
+    await click(menuFolder('release'));
+    await click(menuFolder('release/stable'));
+    await click(menuAction('set-filter:branch:tag:release/stable/v1.0.0'));
+    await waitText('[data-action="filter:branch"]', 'release/stable/v1.0.0');
+    await click('#clear-filters');
+
+    await click('[data-action="filter:path"]');
+    await click(menuFolder('docs'));
+    await click(menuFolder('docs/deep'));
+    await waitText(menuAction('set-filter:path:docs/deep/unchanged.txt'), 'unchanged.txt');
+    await click(menuAction('set-filter:path:docs/deep'));
+    await waitText('#log-rows', 'File statistics baseline');
+    assert.doesNotMatch(await evaluate('document.querySelector("#log-rows").innerText'), /Desktop fixture/);
+    await click('#clear-filters');
+    await waitText('#log-rows', 'Desktop fixture');
+    await click('[data-action="commit:' + statsHead + '"]');
+    console.log('PASS grouped quick checkout, current branch focus, keyboard navigation, remote branch and tracked directory Log filters');
+
     async function assertChangedFiles(expected) {
       await until(() => evaluate('document.querySelectorAll("#commit-files .file-row").length === ' +
         Object.keys(expected).length), 'all changed files listed');
@@ -415,7 +468,8 @@ async function run() {
     await assertChangedFiles(stats);
     await click('[data-action="commit:' + statsBase + '"]', 1, 2);
     await waitText('.commit-detail h1', '2 commits selected');
-    await assertChangedFiles({...stats, 'docs/notes.txt': [4, 1], 'gone.txt': [2, 2], 'before.txt': [1, 0]});
+    await assertChangedFiles({...stats, 'docs/notes.txt': [4, 1], 'docs/deep/unchanged.txt': [1, 0],
+      'gone.txt': [2, 2], 'before.txt': [1, 0]});
     console.log('PASS per-file and total line counts before opening diffs, grouped files and multi-commit selection');
 
     await until(() => {
@@ -589,6 +643,7 @@ async function run() {
     await waitText(expanded('index','generated/nested',false),'nested');
     await waitText(expanded('working','generated',false),'generated');
     await click('#diff-dock [data-action="diff-files"]');
+    await click(menuFolder('generated')+'[aria-expanded="false"]:has(+ .menu-subtree [title="generated/build-0000.cmake"])');
     await click('#popover [title="generated/build-0000.cmake"]');
     await checkLocalLines('working','generated/build-0000.cmake',[16,0]);
     await waitText(expanded('index','generated/nested',false),'nested');
@@ -684,10 +739,25 @@ async function run() {
       const close = () => act('close-dialog');
       const write = (file, value) => fs.writeFileSync(path.join(repo, file), value);
 
+      write('docs/notes.txt', 'stashed note inside a directory\n');
+      git(repo, 'stash', 'push', '-m', 'Directory stash', '--', 'docs/notes.txt');
+      await act('tab:stash');
+      const stashFolder = '.storage-files summary[title="docs"]';
+      await exists(stashFolder);
+      await click(stashFolder);
+      assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), false);
+      await click('#diff-dock [data-action="diff-files"]');
+      await click('#popover [title="docs/notes.txt"]');
+      assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), true);
+      git(repo, 'stash', 'pop');
+      await act('tab:changes');
+      await exists(byAction('file:working:docs/notes.txt'));
       await act('tab:stash');
       await act('storage:shelf');
       await act('shelf-new');
       await exists('#dialog [name=name]');
+      const nestedFile = '#dialog .path-details input[value="docs/notes.txt"]';
+      await exists(nestedFile);
       await field('name', 'Shelved engine');
       await evaluate(
         'document.querySelectorAll("#dialog [name=paths]").forEach(el=>el.checked=el.value==="engine file.txt")',
@@ -719,6 +789,7 @@ async function run() {
       await submit();
       await act('changelists');
       await act('list-move:Engine');
+      await exists(nestedFile);
       await evaluate(
         'document.querySelectorAll("#dialog [name=paths]").forEach(el=>el.checked=el.value==="engine file.txt")',
       );
@@ -731,6 +802,7 @@ async function run() {
       assert.equal(git(repo, 'log', '-1', '--format=%s').trim(), 'Changelist commit');
       assert.equal(git(repo, 'diff', '--cached', '--name-only').trim(), 'watched.txt');
       git(repo, 'commit', '-m', 'Other staged work');
+      git(repo, 'restore', 'docs/notes.txt');
       console.log('PASS changelist commit isolates unrelated staged changes');
 
       git(repo, 'branch', 'linked');
@@ -746,6 +818,7 @@ async function run() {
         if (await evaluate('document.querySelector("#dialog").open')) await close();
         return false;
       }, 'linked branch available');
+      assert.equal(await evaluate(`document.querySelector('#dialog [name=branch] optgroup[label="docs/"] option[value="docs/sub/z"]')?.textContent`), 'sub/z');
       const linked = path.join(base, 'linked worktree, 目录 & cache');
       await field('path', linked);
       await field('branch', 'linked');
@@ -842,6 +915,7 @@ async function run() {
       git(repo, 'submodule', 'deinit', '-f', '--', 'deps/mod');
       await act('submodules');
       await waitText('#dialog', 'Uninitialized');
+      await exists('#dialog .path-details summary[title="deps"]');
       await evaluate(
         'window.previousModuleButton=document.querySelector(\'[data-action="module-sync:deps/mod"]\')',
       );

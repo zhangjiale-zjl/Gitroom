@@ -18,6 +18,8 @@
 
 **Changes** 中的 **Staged** 和 **Unstaged** 各自按目录分组，点击目录可展开或折叠。用 **Local changes** 标题右侧的文件夹按钮可切换平铺列表。分组和展开状态按项目保存。列表直接显示每个文件在暂存区和工作区的增删行数，也统计未跟踪的文本文件。选择未暂存文件后，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
+顶部的分支切换菜单按分支前缀分组，并展开当前分支所在目录。**Log → Branch** 按本地分支、远端和标签分组。**Log → Path** 可选单文件，也可筛选整个目录的提交。Diff 文件选择、Stashes 文件列表、Changelists 文件分配、Shelf 文件选择、冲突文件和 Submodules 均按路径分组。原型中的文件比较列表也按路径分组。
+
 ## 桌面版工作流
 
 | 入口 | 操作 |
@@ -46,6 +48,6 @@ npm run tauri build -- --no-bundle
 
 Windows 发布程序的端到端验收使用真实 WebView2 窗口、系统托盘、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
 
-设置窗口的交互和样式分别在 `src/settings-view.js` 和 `src/settings.css` 中维护。`npm run build` 会将这两部分同步到单文件原型 `Gitroom.html`。
+设置窗口的交互和样式分别在 `src/settings-view.js` 和 `src/settings.css` 中维护，目录树逻辑位于 `src/directory-tree.js`。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

@@ -224,6 +224,44 @@ fn renamed_file_summary_and_diff_count_only_edited_lines() {
 }
 
 #[test]
+fn path_history_matches_literal_files_and_directory_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    fs::create_dir_all(path.join("docs [v1]/nested")).unwrap();
+    fs::create_dir(path.join("docs [v10]")).unwrap();
+    fs::write(path.join("docs [v1]/nested/first.txt"), "first\n").unwrap();
+    fs::write(path.join("docs [v10]/other.txt"), "other\n").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-m", "Baseline"]);
+    let root = git(path, &["rev-parse", "HEAD"]).trim().to_string();
+
+    fs::write(path.join("docs [v10]/other.txt"), "other edit\n").unwrap();
+    git(path, &["commit", "-am", "Change another directory"]);
+    let other = git(path, &["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(path.join("docs [v1]/nested/first.txt"), "edited\n").unwrap();
+    git(path, &["commit", "-am", "Change nested file"]);
+    let edited = git(path, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let reader = Reader::open(path).unwrap();
+    assert_eq!(
+        reader.tracked_paths().unwrap(),
+        vec!["docs [v10]/other.txt", "docs [v1]/nested/first.txt"]
+    );
+    let revisions = [edited.clone(), other, root.clone()];
+    for filter in [
+        "docs [v1]",
+        "docs [v1]/nested",
+        "docs [v1]/nested/first.txt",
+    ] {
+        assert_eq!(
+            reader.path_history(filter, &revisions).unwrap(),
+            [edited.clone(), root.clone()]
+        );
+    }
+}
+
+#[test]
 fn status_counts_local_lines_per_side_before_opening_diffs() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

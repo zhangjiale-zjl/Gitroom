@@ -232,6 +232,11 @@ async fn repository_log(
 }
 
 #[tauri::command]
+async fn tracked_paths(app: AppHandle, id: String) -> Result<Vec<String>> {
+    blocking(move || app.state::<Desktop>().repos.get(&id)?.tracked_paths()).await
+}
+
+#[tauri::command]
 async fn path_history(
     app: AppHandle,
     id: String,
@@ -405,6 +410,7 @@ pub fn run() {
             repository_author,
             repository_log,
             revision_files,
+            tracked_paths,
             path_history,
             repository_diff,
             repository_action,

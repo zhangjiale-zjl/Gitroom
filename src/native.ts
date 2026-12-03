@@ -70,6 +70,7 @@ export const native = {
   author: (id: string) => invoke<GitAuthor | null>('repository_author', { id }),
   log: (id: string, version: number, offset: number, limit: number) =>
     invoke<Page>('repository_log', { id, version, offset, limit }),
+  trackedPaths: (id: string) => invoke<string[]>('tracked_paths', { id }),
   pathHistory: (id: string, version: number, path: string, revisions: string[]) =>
     invoke<string[]>('path_history', { id, version, path, revisions }),
   files: (id: string, version: number, revision: string) => invoke<File[]>('revision_files', { id, version, revision }),

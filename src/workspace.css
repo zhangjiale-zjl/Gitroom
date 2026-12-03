@@ -387,11 +387,13 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .pop-sep {height: 1px; background: var(--line); margin: 4px}
 .menu-mark, .project-icon {display: grid; place-items: center; width: 18px; flex: none}
 [aria-checked=true] .menu-mark .icon {color: var(--active-text)}
-.diff-file-menu .pop-item {min-height: 38px; padding-block: 5px}
-.diff-file-label {display: grid; flex: 1; min-width: 0; gap: 2px; color: var(--text); font-size: 12px}
-.diff-file-label strong {font-weight: 550}
-.diff-file-label small, .diff-file-group {color: var(--muted); font: 11px var(--mono)}
-.diff-file-group {flex: none}
+.popover .path-menu-row {padding-inline-start: calc(8px + min(11px * var(--depth, 0), 110px)); max-width: 100%}
+.popover .menu-directory {font-weight: 550}
+.path-details > summary {cursor: pointer; padding: 3px 4px; overflow-wrap: anywhere}
+.path-details > summary > svg {display: inline-block; vertical-align: middle; margin: 0 5px 2px 2px}
+.path-children {margin-inline-start: 14px; min-width: 0}
+.path-label {padding: 3px 4px; overflow-wrap: anywhere}
+.storage-files .path-children small {display: none}
 .project-text {display: grid; min-width: 0; padding: 3px 0; flex: 1}
 .project-text small {color: var(--quiet); font: 11px var(--mono)}
 .open-tag {color: var(--quiet); font-size: 10px}
@@ -431,7 +433,7 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .remote-list li + li, .comparison-list li + li {border-top: 1px solid var(--line)}
 .remote-address {display: grid; flex: 1 1 170px; min-width: 0; gap: 3px; overflow-wrap: anywhere}
 .remote-address code, .comparison-list small {color: var(--muted)}
-.comparison-list li {display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; padding: 5px 0; overflow-wrap: anywhere}
+.comparison-list li, .comparison-entry {display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; padding: 5px 0; overflow-wrap: anywhere}
 .comparison-group h3 {margin: 12px 0 3px; font-size: 12px; overflow-wrap: anywhere}
 .rebase-row {display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line)}
 .rebase-row textarea {width: 100%; resize: vertical}

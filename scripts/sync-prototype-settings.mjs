@@ -7,9 +7,10 @@ let html = original.replaceAll('\r\n', '\n');
 for (const [source, start, end] of [
   ['settings.css', '/* Shared Settings styles */', '/* End shared Settings styles */'],
   ['settings-view.js', '// Shared Settings view', '// End shared Settings view'],
+  ['directory-tree.js', '// Shared directory tree', '// End shared directory tree'],
 ]) {
   const from = html.indexOf(start), to = html.indexOf(end, from);
-  if (from < 0 || to < 0) throw new Error('Missing standalone Settings section for ' + source);
+  if (from < 0 || to < 0) throw new Error('Missing standalone section for ' + source);
   const content = await readFile(new URL('../src/' + source, import.meta.url), 'utf8');
   html = html.slice(0, from + start.length) + '\n' +
     content.replaceAll('\r\n', '\n').replace(/^export function /gm, 'function ').trimEnd() + '\n' + html.slice(to);
