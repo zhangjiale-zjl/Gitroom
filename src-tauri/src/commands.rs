@@ -56,6 +56,9 @@ pub enum Action {
         #[serde(default)]
         local_branches: Vec<String>,
     },
+    BranchBatch {
+        actions: Vec<Action>,
+    },
     Fetch {
         remote: Option<String>,
         prune: bool,
@@ -307,6 +310,7 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
         Action::DeleteBranch { branch, remote, .. } => {
             branch_deletion(reader, &branch, remote.as_deref())?
         }
+        Action::BranchBatch { .. } => return Err("Invalid branch batch.".into()),
         Action::Fetch { remote, prune } => {
             let mut args = vec!["fetch"];
             if prune {
@@ -530,6 +534,76 @@ pub fn run(
     path: &Path,
     emit: &(impl Fn(Event) + Sync),
 ) -> Result<i32> {
+    if let Action::BranchBatch { actions } = action {
+        if actions.is_empty()
+            || actions.iter().any(|action| {
+                !matches!(
+                    action,
+                    Action::DeleteBranch { .. }
+                        | Action::Fetch { .. }
+                        | Action::Pull { .. }
+                        | Action::UpdateBranch { .. }
+                )
+            })
+        {
+            return Err("Invalid branch batch.".into());
+        }
+        let mut failed = 0;
+        let total = actions.len();
+        for action in actions {
+            let label = match &action {
+                Action::DeleteBranch { branch, remote, .. } => match remote {
+                    Some(remote) => format!("Delete {remote}/{branch}"),
+                    None => format!("Delete {branch}"),
+                },
+                Action::Fetch { remote, .. } => {
+                    format!("Fetch {}", remote.as_deref().unwrap_or("all remotes"))
+                }
+                Action::Pull { remote, branch } => format!(
+                    "Pull {}/{}",
+                    remote.as_deref().unwrap_or("upstream"),
+                    branch.as_deref().unwrap_or("current branch")
+                ),
+                Action::UpdateBranch { branch, .. } => format!("Update {branch}"),
+                _ => unreachable!(),
+            };
+            let error = match run(action, reader, version, path, emit) {
+                Ok(0) => continue,
+                Ok(code) => format!("Git exited with code {code}"),
+                Err(error) => error,
+            };
+            failed += 1;
+            emit(Event {
+                stream: "command",
+                text: label,
+                exit: None,
+            });
+            emit(Event {
+                stream: "stderr",
+                text: error,
+                exit: None,
+            });
+            emit(Event {
+                stream: "exit",
+                text: String::new(),
+                exit: Some(1),
+            });
+        }
+        emit(Event {
+            stream: "command",
+            text: format!(
+                "Branch batch: {} succeeded, {failed} failed",
+                total - failed
+            ),
+            exit: None,
+        });
+        emit(Event {
+            stream: "exit",
+            text: String::new(),
+            exit: Some(i32::from(failed > 0)),
+        });
+        return Ok(i32::from(failed > 0));
+    }
     if let Action::DeleteBranch {
         branch,
         remote,

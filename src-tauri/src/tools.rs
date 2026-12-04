@@ -1,6 +1,6 @@
 use crate::{
     commands::validate_path,
-    repository::{redact, Result},
+    repository::{redact, Reader, Result},
     workspaces::Workspace,
 };
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,11 @@ use std::{
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Tool {
     Overview,
+    CompareBranches {
+        before: String,
+        after: String,
+        view: BranchComparison,
+    },
     ShelfSave {
         name: String,
         paths: Vec<String>,
@@ -97,6 +102,15 @@ pub enum Tool {
         steps: Vec<Step>,
     },
 }
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BranchComparison {
+    History,
+    Files,
+    File { path: String },
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Step {
     pub oid: String,
@@ -381,6 +395,20 @@ fn get_shelf<'a>(m: &'a Metadata, id: &str) -> Result<&'a Shelf> {
 pub fn execute(w: &Workspace, tool: Tool) -> Result<Value> {
     let mut m = read_metadata(w)?;
     match tool {
+        Tool::CompareBranches {
+            before,
+            after,
+            view,
+        } => {
+            let reader = Reader::open(&w.workdir)?;
+            Ok(match view {
+                BranchComparison::History => json!(reader.compare_branch_history(&before, &after)?),
+                BranchComparison::Files => json!(reader.compare_branch_files(&before, &after)?),
+                BranchComparison::File { path } => {
+                    json!(reader.compare_branch_file(&before, &after, validate_path(&path)?)?)
+                }
+            })
+        }
         Tool::Overview => {
             let seq = w.gitdir.join("rebase-merge");
             let step = |file: &str| {

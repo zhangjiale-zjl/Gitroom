@@ -224,6 +224,79 @@ fn renamed_file_summary_and_diff_count_only_edited_lines() {
 }
 
 #[test]
+fn branch_comparison_reads_real_commits_and_tree_diffs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    fs::create_dir(path.join("docs")).unwrap();
+    fs::write(path.join("docs/notes.txt"), "original\n").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-m", "Original"]);
+    git(path, &["branch", "other"]);
+    fs::write(path.join("docs/notes.txt"), "changed\n").unwrap();
+    git(path, &["commit", "-am", "Change notes"]);
+    let after = git(path, &["rev-parse", "HEAD"]);
+    let before = git(path, &["rev-parse", "other"]);
+    let reader = Reader::open(path).unwrap();
+    let history = serde_json::to_value(
+        reader
+            .compare_branch_history(before.trim(), after.trim())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(history[0]["total"], 0);
+    assert_eq!(history[1]["total"], 1);
+    assert_eq!(history[1]["commits"][0][1], "Change notes");
+    let files = reader
+        .compare_branch_files(before.trim(), after.trim())
+        .unwrap();
+    assert_eq!(files, vec![('M', "docs/notes.txt".into(), 1, 1)]);
+    let patch = reader
+        .compare_branch_file(before.trim(), after.trim(), "docs/notes.txt")
+        .unwrap()
+        .unwrap();
+    assert!(patch.hunks[0]
+        .lines
+        .iter()
+        .any(|line| line.2 == '+' && line.3 == "changed"));
+}
+
+#[test]
+fn branch_batch_continues_after_git_refuses_a_branch() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    git(path, &["commit", "--allow-empty", "-m", "Base"]);
+    git(path, &["branch", "merged"]);
+    let workspaces = Workspaces::default();
+    let workspace = workspaces.open(path.to_str().unwrap()).unwrap();
+    let delete = |branch: &str| Action::DeleteBranch {
+        branch: branch.into(),
+        remote: None,
+        local_branches: vec![],
+    };
+    let events = Mutex::new(Vec::<Event>::new());
+    let result = workspace
+        .execute(
+            Action::BranchBatch {
+                actions: vec![delete("main"), delete("merged")],
+            },
+            &|event| events.lock().unwrap().push(event),
+        )
+        .unwrap();
+    assert_eq!(result, 1);
+    assert_eq!(
+        git(path, &["branch", "--format=%(refname:short)"]).trim(),
+        "main"
+    );
+    assert!(events
+        .into_inner()
+        .unwrap()
+        .iter()
+        .any(|event| event.text.contains("1 succeeded, 1 failed")));
+}
+
+#[test]
 fn path_history_matches_literal_files_and_directory_contents() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

@@ -14,6 +14,12 @@ pub type File = (char, String, usize, usize);
 pub type Line = (u32, u32, char, String);
 type LineTotals = (usize, usize);
 
+#[derive(Serialize)]
+pub struct BranchHistory {
+    total: usize,
+    commits: Vec<(String, String)>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hunk {
@@ -542,6 +548,75 @@ impl Reader {
         (0..diff.deltas().len())
             .map(|index| file_patch(&diff, index).map(|(item, _)| item))
             .collect()
+    }
+
+    pub fn compare_branch_history(&self, before: &str, after: &str) -> Result<[BranchHistory; 2]> {
+        let before = Oid::from_str(before).map_err(error)?;
+        let after = Oid::from_str(after).map_err(error)?;
+        let (left, right) = self.git.graph_ahead_behind(before, after).map_err(error)?;
+        let history = |tip, other, total| -> Result<BranchHistory> {
+            let mut walk = self.git.revwalk().map_err(error)?;
+            walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+                .map_err(error)?;
+            walk.push(tip).map_err(error)?;
+            walk.hide(other).map_err(error)?;
+            let commits = walk
+                .take(200)
+                .map(|oid| {
+                    let oid = oid.map_err(error)?;
+                    let commit = self.git.find_commit(oid).map_err(error)?;
+                    Ok((oid.to_string(), commit.summary().unwrap_or_default().into()))
+                })
+                .collect::<Result<_>>()?;
+            Ok(BranchHistory { total, commits })
+        };
+        Ok([
+            history(before, after, left)?,
+            history(after, before, right)?,
+        ])
+    }
+
+    fn compare_branch_diff(&self, before: &str, after: &str) -> Result<Diff<'_>> {
+        let tree = |revision| {
+            let oid = Oid::from_str(revision).map_err(error)?;
+            self.git
+                .find_commit(oid)
+                .and_then(|commit| commit.tree())
+                .map_err(error)
+        };
+        let before = tree(before)?;
+        let after = tree(after)?;
+        let mut diff = self
+            .git
+            .diff_tree_to_tree(Some(&before), Some(&after), Some(&mut diff_options(None)))
+            .map_err(error)?;
+        diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+            .map_err(error)?;
+        Ok(diff)
+    }
+
+    pub fn compare_branch_files(&self, before: &str, after: &str) -> Result<Vec<File>> {
+        let diff = self.compare_branch_diff(before, after)?;
+        (0..diff.deltas().len())
+            .map(|index| file_patch(&diff, index).map(|(item, _)| item))
+            .collect()
+    }
+
+    pub fn compare_branch_file(
+        &self,
+        before: &str,
+        after: &str,
+        path: &str,
+    ) -> Result<Option<Entry>> {
+        let diff = self.compare_branch_diff(before, after)?;
+        let index = diff.deltas().position(|delta| {
+            delta
+                .new_file()
+                .path_bytes()
+                .or(delta.old_file().path_bytes())
+                == Some(path.as_bytes())
+        });
+        index.map(|index| entry(&diff, index)).transpose()
     }
 
     pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {

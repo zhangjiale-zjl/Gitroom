@@ -742,6 +742,64 @@ async function run() {
       assert.ok(!heads(remote).includes('topic/remove'));
       assert.ok(!remaining.includes('topic/remove') && !remaining.includes('linked-alias'));
       assert.ok(remaining.includes('kept-alias') && remaining.includes('spare-alias') && remaining.includes('other-upstream'));
+
+      const batch = ['batch/a','batch/b','batch/c'];
+      for(const [index,name] of batch.entries()) git(repo,'branch','--no-track',name,index===0?statsBase:statsHead);
+      git(repo,'push','origin',...batch.map(name=>'refs/heads/'+name+':refs/heads/'+name));
+      await waitText('#tree-items','batch');
+      const selected = () => evaluate(`[...document.querySelectorAll('#tree-items [data-checkout].selected')].map(row=>row.dataset.action.slice(7))`);
+      const refs = batch.map(name=>'remote:origin:'+name);
+      const branchMenu = (name) => click(remoteRow(name),1,0,'right');
+      await click(remoteRow(batch[0]));
+      await click(remoteRow(batch[1]),1,2);
+      assert.deepEqual(await selected(),refs.slice(0,2));
+      await branchMenu(batch[1]);
+      assert.deepEqual(await selected(),refs.slice(0,2));
+      await click(menuAction('branch-compare-selected'));
+      await waitText('#dialog[open]', 'Only in origin/batch/b (1)');
+      await waitText('#branch-comparison', 'Desktop fixture');
+      await click('#dialog [data-action=close-dialog]');
+      await branchMenu(batch[1]);
+      await click(menuAction('branch-compare-files'));
+      await click('#branch-comparison [title="docs/notes.txt"]');
+      await waitText('#branch-comparison-patch', '+second note');
+      await click('#dialog [data-action=close-dialog]');
+
+      git(remote,'update-ref','refs/heads/batch/a',statsHead);
+      await branchMenu(batch[1]);
+      await click(menuAction('branch-update-selected'));
+      await until(() => git(repo,'rev-parse','refs/remotes/origin/batch/a').trim()===statsHead, 'selected remote updated');
+      await waitText('#log-rows','Desktop fixture');
+      await click(remoteRow(batch[1]),1,2);
+      assert.deepEqual(await selected(),refs.slice(0,1));
+      await click(remoteRow(batch[0]));
+      await click(remoteRow(batch[2]),1,8);
+      assert.deepEqual(await selected(),refs);
+      await branchMenu(batch[2]);
+      assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(menuAction('branch-compare-selected'))})`),false);
+      await click(menuAction('branch-delete-selected'));
+      await waitText('#dialog[open]', 'Delete 3 selected branches?');
+      assert.deepEqual(await choices(),batch.map(name=>[name,false,false]));
+      await click('#dialog [data-action=close-dialog]');
+      assert.ok(batch.every(name=>heads(remote).includes(name)));
+      await evaluate(`document.querySelector(${JSON.stringify(remoteRow('docs/alpha'))}).focus({preventScroll:true})`);
+      for(const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:'Delete',
+        code:'Delete',windowsVirtualKeyCode:46,modifiers:1});
+      await waitText('#dialog[open]', 'Delete 3 selected branches?');
+      await click('#dialog input[value="batch/b"]');
+      await confirm(batch[2]);
+      assert.ok(batch.every(name=>!heads(remote).includes(name)));
+      assert.ok(heads(repo).includes('batch/a')&&heads(repo).includes('batch/c')&&!heads(repo).includes('batch/b'));
+
+      await click(action('branch:local:main'));
+      await click(action('branch:local:batch/c'),1,2);
+      await click('#branch-delete-selected');
+      await waitText('#dialog[open]','Checked out · kept');
+      await click('#dialog button[type=submit]');
+      await until(() => !heads(repo).includes('batch/c'), 'eligible local branch deleted');
+      assert.ok(heads(repo).includes('main')&&heads(repo).includes('spare-alias'));
+      console.log('PASS Ctrl and Shift branch selection, two-branch history and file Diff, update and confirmed batch deletion');
+
       git(repo, 'worktree', 'remove', '--', branchChoiceWorktree);
       await click(action('branch:all'));
       console.log('PASS alphabetic folder-first branch tree, remote-only and selected local deletion, worktree protection');

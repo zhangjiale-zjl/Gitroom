@@ -203,7 +203,7 @@ function newProjectView() {
   return {
     tab:'log', hash:'', selectedHashes:[], selectionAnchor:'', file:'', changeSide:'working',
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
-    selectedBranchNode:'branch:all',
+    selectedBranchNode:'branch:all', selectedBranchRefs:[], branchSelectionAnchor:'',
     diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
     logScroll:{top:0,left:0}, hideLeft:false, hideRight:false, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
@@ -647,7 +647,12 @@ function renderTree() {
   const content=section('Local','branch',local)+section('Remotes','cloud',remote)+(showOnlyFavorites?'':section('Tags','tag',tags));
   const tree=$('tree-items');
   tree.innerHTML=shortcuts+(content||`<div class="tree-empty">${query?'No matching branches':'No favorite branches'}</div>`);
-  if(!tree.querySelector(`[data-action="${CSS.escape(state.selectedBranchNode)}"]`)) state.selectedBranchNode='branch:all';
+  const visible=new Set(visibleBranchRefs());
+  state.selectedBranchRefs=state.selectedBranchRefs.filter(ref=>visible.has(ref));
+  if(!visible.has(state.branchSelectionAnchor)) state.branchSelectionAnchor=state.selectedBranchRefs.at(-1)||'';
+  if(!tree.querySelector(`[data-action="${CSS.escape(state.selectedBranchNode)}"]`)) {
+    state.selectedBranchNode='branch:'+(state.selectedBranchRefs.at(-1)||'all');
+  }
   updateBranchSelection();
 }
 
@@ -667,26 +672,66 @@ function branchGroupActions() {
   return [...actions];
 }
 
+function visibleBranchRefs() {
+  return Array.from($('tree-items').querySelectorAll('[data-checkout]'),row=>row.dataset.action.slice(7));
+}
+
+function selectBranchNode(node,modifiers) {
+  const ref=node.startsWith('branch:')?node.slice(7):'';
+  const toggle=modifiers?.ctrlKey||modifiers?.metaKey;
+  if(!isBranchRef(ref)) {
+    Object.assign(state,{selectedBranchNode:node,selectedBranchRefs:[],branchSelectionAnchor:''});
+  } else if(modifiers?.shiftKey&&state.branchSelectionAnchor) {
+    const visible=visibleBranchRefs();
+    const from=visible.indexOf(state.branchSelectionAnchor), to=visible.indexOf(ref);
+    const range=from<0||to<0?[ref]:visible.slice(Math.min(from,to),Math.max(from,to)+1);
+    if(to<from&&from>=0) range.reverse();
+    state.selectedBranchRefs=toggle?[...new Set([...state.selectedBranchRefs,...range])]:range;
+    state.selectedBranchNode=node;
+  } else if(toggle) {
+    state.selectedBranchRefs=state.selectedBranchRefs.includes(ref)?state.selectedBranchRefs.filter(item=>item!==ref):
+      [...state.selectedBranchRefs,ref];
+    state.selectedBranchNode='branch:'+(state.selectedBranchRefs.at(-1)||'all');
+    state.branchSelectionAnchor=ref;
+  } else {
+    Object.assign(state,{selectedBranchNode:node,selectedBranchRefs:[ref],branchSelectionAnchor:ref});
+  }
+}
+
 function selectedBranchRef() {
+  if(state.selectedBranchRefs.length>1) return '';
+  if(state.selectedBranchRefs.length===1) return state.selectedBranchRefs[0];
   const node=state.selectedBranchNode;
   const ref=node.startsWith('branch:')?node.slice(7):'';
   return (isBranchRef(ref)||ref==='head')&&refIndex(ref)!==undefined?ref:'';
 }
 
 function updateBranchSelection() {
+  const selectedRefs=new Set(state.selectedBranchRefs);
   for(const row of $('tree-items').querySelectorAll('.tree-row,.tree-label')) {
-    const selected=row.dataset.action===state.selectedBranchNode;
+    const selected=selectedRefs.size?row.hasAttribute('data-checkout')&&selectedRefs.has(row.dataset.action.slice(7)):
+      row.dataset.action===state.selectedBranchNode;
     row.classList.toggle('selected',selected);
     if(row.classList.contains('tree-group')||row.classList.contains('tree-label')) continue;
     row.setAttribute('aria-pressed',selected);
   }
   const ref=selectedBranchRef(), target=ref||'head';
   const layout=branchTreeLayout();
+  const multiple=selectedRefs.size>1;
   const compare=Boolean(ref)&&!isCurrentBranchRef(ref);
   const canUpdate=repo().remotes.length>0&&!(isCurrentBranchRef(target)&&detached());
-  $('branch-update').disabled=!canUpdate;
-  $('branch-delete-selected').disabled=!compare;
-  $('branch-compare-selected').disabled=!compare;
+  $('branch-update').disabled=multiple?!branchUpdateTargets(state.selectedBranchRefs).length:!canUpdate;
+  $('branch-delete-selected').disabled=multiple?!state.selectedBranchRefs.some(canDeleteBranch):!canDeleteBranch(ref);
+  $('branch-compare-selected').disabled=multiple?selectedRefs.size!==2:!compare;
+  $('branch-navigate').disabled=multiple;
+  for(const [id,label] of [
+    ['branch-compare-selected',multiple?'Compare Branches':'Compare with Current'],
+    ['branch-delete-selected',multiple?'Delete Branches':'Delete Selected Branch'],
+    ['branch-update',multiple?'Update Selected':'Update Selected Branch']
+  ]) {
+    $(id).title=label;
+    $(id).setAttribute('aria-label',label);
+  }
   $('branch-filter-selected').disabled=!ref;
   $('branch-filter-selected').setAttribute('aria-pressed',Boolean(ref)&&state.branch===ref);
   $('branch-fetch-all').disabled=!repo().remotes.length;
@@ -2061,7 +2106,8 @@ function checkoutRevision(row) {
   if(p().native) {void performNative({kind:'checkoutRevision',oid:row.oid},'Revision checked out');return;}
   repo().detached=row.index;
   setCommitSelection(row.hash);
-  Object.assign(state,{branch:'all',q:'',author:'',date:'',path:'',selectedBranchNode:'branch:head'});
+  Object.assign(state,{branch:'all',q:'',author:'',date:'',path:''});
+  selectBranchNode('branch:head');
   if(row.parents.length>1) state.logOptions.filters.noMerges=false;
   publish(`git checkout ${row.hash}`,`HEAD is now at ${row.hash} ${row.message}`,`Checked out ${branchName()}`);
 }
@@ -2084,7 +2130,7 @@ function checkout(ref) {
   const old=branchName();
   data.branch=name;data.detached=null;
   if(state.branch!=='all'&&!state.branch.startsWith('range:')) state.branch='local:'+name;
-  state.selectedBranchNode='branch:local:'+name;
+  selectBranchNode('branch:local:'+name);
   setCommitSelection();
   publish(command,old===name?`Already on '${name}'`:`Switched to branch '${name}'`,`Checked out ${name}`);
   return true;
@@ -2106,7 +2152,7 @@ function newBranch(name,start) {
   repo().branch=name;repo().detached=null;
   repo().tracking[name]={base,ahead:0,behind:0};
   setCommitSelection();state.branch='all';
-  state.selectedBranchNode='branch:local:'+name;
+  selectBranchNode('branch:local:'+name);
   publish(command,`Switched to a new branch '${name}'`,`Created ${name}`);
 }
 
@@ -2139,41 +2185,85 @@ function correspondingLocalBranches(remote) {
     .sort((a,b)=>compareBranchNames(a.name,b.name));
 }
 
-function openBranchDelete(ref) {
-  if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined) return;
-  const remote=remoteBranch(ref);
-  let fields=opValue('ref',ref);
-  if(remote) {
-    const candidates=correspondingLocalBranches(remote);
-    fields+=candidates.length?`<fieldset class="branch-choices"><legend>Also delete local ${candidates.length===1?'branch':'branches'}</legend>
-      ${candidates.map(({name,worktree})=>`<label><input type="checkbox" name="localBranch" value="${esc(name)}"${worktree?' disabled':''}>
-        <code>${esc(name)}</code>${worktree?`<small>${worktree.current?'Current branch':'Checked out in '+esc(worktree.path)}</small>`:''}</label>`).join('')}</fieldset>`:
-      '<p>No corresponding local branch.</p>';
-  }
-  operationDialog('branch-delete',remote?'Delete remote branch':'Delete local branch','branch',fields,'Delete',
-    `Delete '${filterLabel('branch',ref)}'?`);
+function canDeleteBranch(ref) {
+  if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined) return false;
+  return ref.startsWith('remote:')||!allWorktrees().some(tree=>tree.branch===ref.slice(6));
 }
 
-function deleteBranch(ref,locals) {
-  if(p().native) {
-    const project=p(), remote=remoteBranch(ref), label=filterLabel('branch',ref);
-    const action={kind:'deleteBranch',branch:remote?.name??ref.slice(6),remote:remote?.source.name,localBranches:locals};
-    const message=locals.length?`Deleted ${label} and local: ${locals.join(', ')}`:`Deleted ${label}`;
-    void performNative(action,message).then(()=>{
-      if(p()!==project) return;
-      const snapshot=project.native.snapshot;
-      const localNames=new Set(snapshot.branches.map(branch=>branch.name));
-      const removed=locals.filter(name=>!localNames.has(name)).map(name=>'local:'+name);
-      const exists=remote?snapshot.remotes.some(source=>source.name===remote.source.name&&Object.hasOwn(source.branches,remote.name)):
-        localNames.has(action.branch);
-      if(!exists) removed.push(ref);
-      if(removed.length) {
-        for(const deleted of removed) replaceBranchReference(deleted);
-        saveProjects();renderWorkspace();
-      }
+const branchTip=ref=>{
+  const row=rowsFor(p())[refIndex(ref)];
+  return row?.oid||row?.hash;
+};
+
+let branchDeletion;
+function openBranchDelete(refs) {
+  const selected=[...new Set(refs)], targets=selected.filter(canDeleteBranch);
+  if(!targets.length) return;
+  const multiple=selected.length>1, label=ref=>filterLabel('branch',ref);
+  const list=multiple?`<ul class="branch-delete-list">${selected.map(ref=>
+    `<li><code>${esc(label(ref))}</code>${targets.includes(ref)?'':' <small>Checked out · kept</small>'}</li>`).join('')}</ul>`:'';
+  const choices=targets.map(ref=>{
+    const remote=remoteBranch(ref);
+    if(!remote) return '';
+    const candidates=correspondingLocalBranches(remote).filter(({name})=>!targets.includes('local:'+name));
+    const caption='Also delete local '+(candidates.length===1?'branch':'branches')+(multiple?' for '+label(ref):'');
+    if(!candidates.length) return multiple?'':'<p>No corresponding local branch.</p>';
+    return `<fieldset class="branch-choices"><legend>${esc(caption)}</legend>
+      ${candidates.map(({name,worktree})=>`<label><input type="checkbox" name="localBranch" data-ref="${esc(ref)}"
+        value="${esc(name)}"${worktree?' disabled':''}><code>${esc(name)}</code>
+        ${worktree?`<small>${worktree.current?'Current branch':'Checked out in '+esc(worktree.path)}</small>`:''}</label>`).join('')}</fieldset>`;
+  }).join('');
+  branchDeletion={project:p(),targets:targets.map(ref=>({ref,tip:branchTip(ref)}))};
+  operationDialog('branch-delete',multiple?'Delete Branches':remoteBranch(targets[0])?'Delete remote branch':'Delete local branch',
+    'branch',list+choices,'Delete',multiple?`Delete ${targets.length} selected ${targets.length===1?'branch':'branches'}?`:`Delete '${label(targets[0])}'?`);
+}
+
+function submitBranchDelete(form,error) {
+  const plan=branchDeletion;
+  const selected=[...form.querySelectorAll('input[name=localBranch]:checked:not(:disabled)')];
+  if(plan?.project!==p()||plan.targets.some(({ref,tip})=>!canDeleteBranch(ref)||branchTip(ref)!==tip)||
+    selected.some(input=>{
+      if(!plan.targets.some(({ref})=>ref===input.dataset.ref)) return true;
+      const remote=remoteBranch(input.dataset.ref);
+      return !remote||!correspondingLocalBranches(remote).some(branch=>branch.name===input.value&&!branch.worktree);
+    })) {
+    error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
+  }
+  const seen=new Set();
+  const batch=plan.targets.map(({ref})=>{
+    const locals=selected.filter(input=>input.dataset.ref===ref&&!seen.has(input.value)).map(input=>{
+      seen.add(input.value);return input.value;
     });
+    return {ref,locals};
+  });
+  branchDeletion=null;
+  closeDialog();
+  deleteBranches(batch);
+}
+
+function deleteBranches(batch) {
+  if(!p().native) {
+    for(const {ref,locals} of batch) deleteSampleBranch(ref,locals);
     return;
   }
+  const project=p();
+  const actions=batch.map(({ref,locals})=>{
+    const remote=remoteBranch(ref);
+    return {kind:'deleteBranch',branch:remote?.name??ref.slice(6),remote:remote?.source.name,localBranches:locals};
+  });
+  const refs=new Set(batch.flatMap(({ref,locals})=>[ref,...locals.map(name=>'local:'+name)]));
+  const action=actions.length===1?actions[0]:{kind:'branchBatch',actions};
+  const label=filterLabel('branch',batch[0].ref);
+  const message=actions.length>1?`Deleted ${actions.length} selected branches`:
+    batch[0].locals.length?`Deleted ${label} and local: ${batch[0].locals.join(', ')}`:`Deleted ${label}`;
+  void performNative(action,message).then(()=>{
+    if(p()!==project) return;
+    for(const ref of refs) if(!branchTip(ref)) replaceBranchReference(ref);
+    saveProjects();renderWorkspace();
+  });
+}
+
+function deleteSampleBranch(ref,locals) {
   const data=repo(), label=filterLabel('branch',ref);
   const remote=remoteBranch(ref);
   let message=`Deleted ${label}`;
@@ -2218,6 +2308,8 @@ function replaceBranchReference(old,next='all') {
       part===previous?filterLabel('branch',next):part).join('..');
   }
   if(state.selectedBranchNode==='branch:'+old) state.selectedBranchNode='branch:'+next;
+  state.selectedBranchRefs=state.selectedBranchRefs.flatMap(ref=>ref!==old?[ref]:isBranchRef(next)?[next]:[]);
+  if(state.branchSelectionAnchor===old) state.branchSelectionAnchor=isBranchRef(next)?next:'';
   const {favoriteBranches}=branchTreeLayout();
   if(favoriteBranches.delete(old)&&next!=='all') favoriteBranches.add(next);
 }
@@ -2341,6 +2433,37 @@ function updateSelectedBranch(ref) {
   source.branches[target]=data.heads[name]=incoming;
   if(counts) Object.assign(counts,{ahead:0,behind:0});
   publish(command,incoming===local?'Already up to date.':`Fast-forwarded '${name}' to '${source.name}/${target}'.`,`Updated ${name}`);
+}
+
+function branchUpdateTargets(refs) {
+  const tracked=new Set();
+  const actions=[];
+  for(const ref of refs) {
+    const remote=remoteBranch(ref);
+    if(remote) {
+      if(!tracked.has(remote.source.name)) actions.push({ref,action:{kind:'fetch',remote:remote.source.name,prune:false}});
+      tracked.add(remote.source.name);
+      continue;
+    }
+    const branch=ref.slice(6), upstream=repo().tracking[branch], source=branchPushRemote(branch);
+    const target=upstream?.branch||branch, current=isCurrentBranchRef(ref);
+    if(!source||(!upstream?.remote&&!Object.hasOwn(source.branches,target))||
+      (!current&&allWorktrees().some(tree=>tree.branch===branch))) return [];
+    const action=current?{kind:'pull',remote:source.name,branch:target}:
+      {kind:'updateBranch',remote:source.name,branch,upstream:target};
+    actions.push({ref,action});
+  }
+  return actions;
+}
+
+function updateBranchSelectionBatch() {
+  const targets=branchUpdateTargets(state.selectedBranchRefs);
+  if(!targets.length) return;
+  if(p().native) {
+    void performNative({kind:'branchBatch',actions:targets.map(({action})=>action)},'Selected branches updated');
+  } else {
+    for(const {ref} of targets) updateSelectedBranch(ref);
+  }
 }
 
 function branchPushRemote(name) {
@@ -2532,6 +2655,80 @@ function compareBranch(ref,working=false) {
     content+=revisions(name,targetOnly)+revisions(current,localOnly);
   }
   modal(working?'Diff with Working Tree':'Compare branches','diff',content,foot);
+}
+
+let branchComparison;
+async function compareSelectedBranches(showFiles) {
+  if(state.selectedBranchRefs.length!==2) return;
+  const [left,right]=state.selectedBranchRefs;
+  const before=branchTip(left), after=branchTip(right);
+  if(!before||!after) return;
+  const project=p(), names=[left,right].map(ref=>filterLabel('branch',ref));
+  const title=showFiles?'Show Files Diff':'Compare Branches';
+  modal(title,'diff',`<p><code>${esc(names[0])}</code> → <code>${esc(names[1])}</code></p>
+    <div id="branch-comparison" role="region" aria-label="${title}"><p role="status">Loading comparison…</p></div>`);
+  const root=$('branch-comparison');
+  const result={project,root,before,after,selection:0};
+  branchComparison=result;
+  function current() {return branchComparison===result&&p()===project&&root.isConnected&&$('dialog').open;}
+  try {
+    const request=view=>workspaceTool(project.id,{op:'compareBranches',before,after,view});
+    if(showFiles) {
+      const sample=project.native?null:revisionChanges(refIndex(left),refIndex(right));
+      const files=sample?sample.map(entry=>[...entry.item,...lineTotals(entry)]):
+        await request({kind:'files'});
+      if(!current()) return;
+      if(!files.length) {root.innerHTML='<p>No file differences.</p>';return;}
+      result.files=files;
+      result.patch=sample?index=>sample[index]:index=>request({kind:'file',path:files[index][1]});
+      root.innerHTML=`<div class="branch-file-comparison"><div class="files branch-comparison-files" aria-label="Changed files">
+        ${groupedPaths(files.map((item,index)=>({item,index})),row=>row.item[1],({item:[kind,path,added,removed],index},name)=>
+          `<button type="button" class="file-row" data-action="branch-compare-file:${index}" aria-pressed="false" title="${esc(path)}"
+            aria-label="${esc(path)}"><span class="status-letter">${esc(kind)}</span><code class="ellipsis">${esc(name)}</code>
+            ${counts(added,removed)}</button>`)}</div>
+        <pre class="revision-preview" id="branch-comparison-patch" tabindex="0" aria-label="File diff"></pre></div>`;
+      void showBranchComparisonFile(0);
+      return;
+    }
+    const rows=project.native?null:rowsFor(project);
+    const history=rows?[[left,right],[right,left]].map(([own,other])=>{
+      const excluded=ancestry(rows,refIndex(other));
+      const commits=[...ancestry(rows,refIndex(own))].filter(index=>!excluded.has(index))
+        .map(index=>rows[index]).sort(dateOrder).map(row=>[row.hash,row.message]);
+      return {total:commits.length,commits};
+    }):await request({kind:'history'});
+    if(!current()) return;
+    root.innerHTML=history.map(({total,commits},index)=>`<section class="comparison-group">
+      <h3>Only in ${esc(names[index])} (${total})</h3>
+      ${total>commits.length?`<p>Showing the latest ${commits.length} commits.</p>`:''}
+      ${commits.length?`<ul class="comparison-list">${commits.map(([oid,message])=>
+        `<li><code title="${esc(oid)}">${esc(oid.slice(0,8))}</code>${esc(message)}</li>`).join('')}</ul>`:
+        '<p>No unique commits.</p>'}</section>`).join('');
+  } catch(error) {
+    if(current()) root.textContent=String(error);
+  }
+}
+
+async function showBranchComparisonFile(index) {
+  const result=branchComparison, panel=$('branch-comparison-patch');
+  if(!panel||!result?.files?.[index]||p()!==result.project) return;
+  const selection=++result.selection;
+  for(const button of result.root.querySelectorAll('[data-action^="branch-compare-file:"]')) {
+    const active=button.dataset.action==='branch-compare-file:'+index;
+    button.classList.toggle('selected',active);
+    button.setAttribute('aria-pressed',active);
+  }
+  const current=()=>branchComparison===result&&result.selection===selection&&panel.isConnected&&$('dialog').open;
+  panel.textContent='Loading Diff…';
+  try {
+    const entry=await result.patch(index);
+    if(current()) {
+      panel.textContent=entry?.hunks.some(hunk=>hunk.lines.length)?unifiedPatch([entry]):'No textual changes.';
+      panel.scrollTo(0,0);
+    }
+  } catch(error) {
+    if(current()) panel.textContent=String(error);
+  }
 }
 
 function reverseHunk(lines) {
@@ -3079,7 +3276,7 @@ function branchContextItems(ref) {
     ['merge:'+ref,`Merge '${name}' into '${current}'`,'branch'],null,
     ['branch-update:'+ref,'Update','down',!repo().remotes.length],
     ['branch-push:'+name,'Push…','up',!branchPushRemote(name)],null,
-    rename,['branch-delete:'+ref,'Delete','close'],null,filter,favorite
+    rename,['branch-delete:'+ref,'Delete','close',!canDeleteBranch(ref),'Alt+Delete'],null,filter,favorite
   ];
   return [
     ['checkout-ref:'+ref,'Checkout','check'],create,
@@ -3087,7 +3284,16 @@ function branchContextItems(ref) {
     ['compare-branch:'+ref,`Compare with '${current}'`,'diff'],filter,favorite,null,
     ['merge:'+ref,`Merge '${name}' into '${current}'`,'branch'],
     ['rebase:'+ref,`Rebase '${current}' onto '${name}'`,'history'],null,
-    ['branch-delete:'+ref,'Delete','close']
+    ['branch-delete:'+ref,'Delete','close',!canDeleteBranch(ref),'Alt+Delete']
+  ];
+}
+
+function selectedBranchContextItems(refs) {
+  return [
+    ...(refs.length===2?[['branch-compare-selected','Compare Branches','compare'],
+      ['branch-compare-files','Show Files Diff','diff'],null]:[]),
+    ['branch-update-selected','Update Selected','branchUpdate',!branchUpdateTargets(refs).length],
+    ['branch-delete-selected','Delete Branches','trash',!refs.some(canDeleteBranch),'Alt+Delete'],
   ];
 }
 
@@ -3119,21 +3325,21 @@ function showContextMenu(anchor, point) {
       items=state.selectedHashes.length>1?multiCommitContextItems(selectedCommits()):commitContextItems(commit());
       break;
     case 'branch':
-      state.selectedBranchNode=action;
+      if(!state.selectedBranchRefs.includes(value)) selectBranchNode(action);
       updateBranchSelection();
-      label='Branch';
-      items=branchContextItems(value);
+      label=state.selectedBranchRefs.length>1?'Selected branches':'Branch';
+      items=state.selectedBranchRefs.length>1?selectedBranchContextItems(state.selectedBranchRefs):branchContextItems(value);
       break;
     case 'section':
       if(value!=='Remotes') return;
-      state.selectedBranchNode=action;
+      selectBranchNode(action);
       updateBranchSelection();
       label='Remotes';
       items=[['remote-add','Add remote…','plus'],['remote-manage','Manage remotes…','cloud'],null,
         ['remote-fetch','Fetch all remotes','fetch'],['remote-prune','Prune stale remote branches','refresh']];
       break;
     case 'remote-source':
-      state.selectedBranchNode=action;
+      selectBranchNode(action);
       updateBranchSelection();
       label='Remote';
       items=[['remote-fetch:'+value,'Fetch '+value,'fetch'],['remote-prune:'+value,'Prune '+value,'refresh'],null,
@@ -3968,7 +4174,11 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'checkout-ref':checkout(value);return;
     case 'checkout-rebase':checkoutAndRebase(value);return;
     case 'branch-compare-selected':
-      compareBranch(selectedBranchRef());return;
+      if(state.selectedBranchRefs.length===2) void compareSelectedBranches(false);
+      else compareBranch(selectedBranchRef());
+      return;
+    case 'branch-compare-files':void compareSelectedBranches(true);return;
+    case 'branch-compare-file':void showBranchComparisonFile(Number(value));return;
     case 'compare-branch':case 'compare-working':compareBranch(value,key==='compare-working');return;
     case 'open-working-changes':closeDialog();switchView('changes');return;
     case 'rebase-head':openInteractiveRebase(rowsFor(p())[headIndex()].hash);return;
@@ -3976,7 +4186,8 @@ function runAction(action,source,clickCount=0,modifiers) {
       operationDialog(key,'Rename branch','edit',textField('Branch name','name','',value)+opValue('old',value),
         'Rename',`Rename '${value}'.`);return;
     case 'branch-push':openBranchPush(value);return;
-    case 'branch-delete-selected':case 'branch-delete':openBranchDelete(value||selectedBranchRef());return;
+    case 'branch-delete-selected':openBranchDelete(state.selectedBranchRefs.length?state.selectedBranchRefs:[selectedBranchRef()]);return;
+    case 'branch-delete':openBranchDelete([value]);return;
     case 'branch-create':case 'branch-new': {
       const selected=key==='branch-create'?selectedBranchRef():'';
       const start=isBranchRef(selected)?`<label class="dialog-label">Start point<select name="start">
@@ -3997,7 +4208,11 @@ function runAction(action,source,clickCount=0,modifiers) {
       $('view-tools').querySelector(`[data-action="${key}"]`)?.focus({preventScroll:true});return;
     case 'branch-collapse':case 'branch-expand':
       togglePanel('left',key==='branch-collapse'?'branch-expand':'branch-collapse');return;
-    case 'branch-update':updateSelectedBranch(value||selectedBranchRef()||'head');return;
+    case 'branch-update-selected':updateBranchSelectionBatch();return;
+    case 'branch-update':
+      if(!value&&state.selectedBranchRefs.length>1) updateBranchSelectionBatch();
+      else updateSelectedBranch(value||selectedBranchRef()||'head');
+      return;
     case 'branch-fetch-all':syncRemotes('fetch');return;
     case 'branch-filter-selected': {
       const ref=selectedBranchRef();
@@ -4044,7 +4259,11 @@ function runAction(action,source,clickCount=0,modifiers) {
       saveProjects();renderTree();
       $('tree-items').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});return;
     }
-    case 'branch':state.selectedBranchNode=action;state.branch=value;updateFilters();return;
+    case 'branch':
+      selectBranchNode(action,modifiers);
+      if(isBranchRef(value)&&(modifiers?.ctrlKey||modifiers?.metaKey||modifiers?.shiftKey)) updateBranchSelection();
+      else {state.branch=value;updateFilters();}
+      return;
     case 'branch-expression':
       operationDialog(key,'Branch expression','branch',textField('Range','expression','main..HEAD',
         state.branch.startsWith('range:')?state.branch.slice(6):''),'Apply','Show commits reachable from the right revision and outside the left revision’s history.');return;
@@ -4310,15 +4529,7 @@ function submitOperation(form) {
   const formData=new FormData(form);
   const values=Object.fromEntries([...formData].map(([key,value])=>[key,value.trim()]));
   const id=form.dataset.operation, error=$('operation-error');
-  if(id==='branch-delete') {
-    const ref=values.ref, remote=remoteBranch(ref);
-    const locals=formData.getAll('localBranch');
-    const available=new Set(remote&&locals.length?correspondingLocalBranches(remote).filter(branch=>!branch.worktree).map(branch=>branch.name):[]);
-    if(!isBranchRef(ref)||isCurrentBranchRef(ref)||refIndex(ref)===undefined||locals.some(name=>!available.has(name))) {
-      error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
-    }
-    closeDialog();deleteBranch(ref,locals);return;
-  }
+  if(id==='branch-delete') {submitBranchDelete(form,error);return;}
   if(id==='squash-selected'||id==='drop-selected') {rewriteSelectedCommits(id,values,error);return;}
   if(id==='branch-expression') {
     const range=resolveBranchRange(values.expression,rowsFor(p()));
@@ -4427,7 +4638,7 @@ document.addEventListener('fullscreenchange',()=>{
 
 document.addEventListener('click',event=>{
   const button=event.target.closest('button[data-action]');
-  if(button) runAction(button.dataset.action,button,event.detail,button.matches('.commit-row')?event:undefined);
+  if(button) runAction(button.dataset.action,button,event.detail,event);
   else if(!$('popover').contains(event.target)) closeMenu();
   if(event.target===$('dialog')) closeDialog();
 });
@@ -4469,7 +4680,7 @@ document.addEventListener('dblclick',event=>{
   }
   const branch=event.target.closest('[data-checkout]');
   const file=event.target.closest('.file-row');
-  if(branch) checkout(branch.dataset.action.slice(7));
+  if(branch&&!event.ctrlKey&&!event.shiftKey&&!event.metaKey) checkout(branch.dataset.action.slice(7));
   else if(file) openDiffWindow(true);
 });
 
@@ -4505,6 +4716,7 @@ $('folder-input').addEventListener('change',event=>{
   if(name) addProject(name,'Folder: '+name);
 });
 $('dialog').addEventListener('close',()=>{
+  if(!$('dialog').open) {branchComparison=null;branchDeletion=null;}
   if(!$('dialog').open&&dialogReturn?.isConnected&&document.activeElement===document.body) dialogReturn.focus({preventScroll:true});
 });
 
@@ -4570,11 +4782,15 @@ document.addEventListener('keydown',event=>{
   if(target.matches('input,textarea,select,[contenteditable]')||target.closest('#console-drawer')||control||event.metaKey||event.ctrlKey) return;
   if(!event.altKey&&/^[1-4]$/.test(key)) {event.preventDefault();switchView(tabs[Number(key)-1][0]);$('workspace').focus();return;}
   if(state.tab==='log') {
-    if(!event.altKey&&target.matches('.tree-row[data-action^="branch:local:"]')&&['F2','Delete'].includes(key)) {
+    if(target.matches('[data-checkout]')&&key==='Delete') {
+      event.preventDefault();
+      if(!state.selectedBranchRefs.length) selectBranchNode(target.dataset.action);
+      updateBranchSelection();openBranchDelete(state.selectedBranchRefs);return;
+    }
+    if(!event.altKey&&key==='F2'&&target.matches('.tree-row[data-action^="branch:local:"]')) {
       const ref=target.dataset.action.slice(7);
       event.preventDefault();
-      if(key==='F2') runAction('branch-rename:'+ref.slice(6),target);
-      else if(!isCurrentBranchRef(ref)) runAction('branch-delete:'+ref,target);
+      if(state.selectedBranchRefs.length<2) runAction('branch-rename:'+ref.slice(6),target);
       return;
     }
     if(key==='F2'&&!event.altKey&&target.matches('.commit-row.selected[data-action^="commit:"]')) {
@@ -4878,7 +5094,7 @@ async function performNative(action, message='', onSuccess) {
       if(message&&p()===project) toast(message);
     } else if(p()===project) {
       if(!state.consoleOpen) toggleConsole();
-      toast('Git exited with code '+code);
+      toast(action.kind==='branchBatch'?'Some branch operations failed. See Console for details.':'Git exited with code '+code);
     }
   } catch(error) {
     if(!item||commandFinished) item=addResult('Git');

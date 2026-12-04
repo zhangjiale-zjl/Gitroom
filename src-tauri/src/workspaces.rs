@@ -103,6 +103,7 @@ impl Workspace {
         let reading = matches!(
             request,
             crate::tools::Tool::Overview
+                | crate::tools::Tool::CompareBranches { .. }
                 | crate::tools::Tool::Conflict { .. }
                 | crate::tools::Tool::ShelfPreview { .. }
                 | crate::tools::Tool::HistoryPatch { name: None, .. }
