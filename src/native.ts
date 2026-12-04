@@ -43,7 +43,7 @@ export type Action =
   | { kind: 'branchBatch'; actions: Action[] }
   | { kind: 'fetch'; remote?: string; prune: boolean }
   | { kind: 'pull'; remote?: string; branch?: string }
-  | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean }
+  | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean; sourceTip?: string; lease?: string }
   | { kind: 'updateBranch'; remote: string; branch: string; upstream: string }
   | { kind: 'remoteAdd'; name: string; url: string }
   | { kind: 'remoteEdit'; old: string; name: string; url: string }

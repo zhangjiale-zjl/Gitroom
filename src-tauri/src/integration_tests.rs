@@ -167,7 +167,9 @@ fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
                     remote: "origin".into(),
                     branch: "main".into(),
                     target: "main".into(),
-                    set_upstream: false
+                    set_upstream: false,
+                    source_tip: Some(head.clone()),
+                    lease: None,
                 },
                 &emit
             )
@@ -221,6 +223,72 @@ fn renamed_file_summary_and_diff_count_only_edited_lines() {
         edits,
         vec![('-', "original line 8"), ('+', "original line eight")]
     );
+}
+
+#[test]
+fn push_uses_explicit_target_and_rejects_a_stale_force_lease() {
+    let directory = tempfile::tempdir().unwrap();
+    let local = directory.path().join("local");
+    let origin = directory.path().join("origin");
+    let review = directory.path().join("review");
+    for path in [&local, &origin, &review] {
+        fs::create_dir(path).unwrap();
+    }
+    initialize(&local);
+    git(&origin, &["init", "--bare", "-b", "main"]);
+    git(&review, &["init", "--bare", "-b", "main"]);
+    git(&local, &["commit", "--allow-empty", "-m", "base"]);
+    let base = git(&local, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(&local, &["branch", "local-source"]);
+    git(
+        &local,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(
+        &local,
+        &["remote", "add", "review", review.to_str().unwrap()],
+    );
+    git(&local, &["push", "origin", "main"]);
+    let workspace = Workspaces::default().open(local.to_str().unwrap()).unwrap();
+    let target = "refs/heads/team/topic";
+    let push = |source_tip: &str, lease: Option<&str>| {
+        workspace.execute(
+            Action::Push {
+                remote: "review".into(),
+                branch: "local-source".into(),
+                target: "team/topic".into(),
+                set_upstream: false,
+                source_tip: Some(source_tip.to_owned()),
+                lease: lease.map(str::to_owned),
+            },
+            &|_| {},
+        )
+    };
+    assert_eq!(push(&base, None).unwrap(), 0);
+    assert_eq!(git(&review, &["rev-parse", target]).trim(), base);
+    git(&local, &["commit", "--allow-empty", "-m", "remote advance"]);
+    let advanced = git(&local, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(&local, &["push", "review", &format!("HEAD:{target}")]);
+    git(&local, &["fetch", "review"]);
+    assert!(push(&advanced, Some(&advanced))
+        .unwrap_err()
+        .contains("source branch changed"));
+    assert_ne!(push(&base, None).unwrap(), 0);
+    assert_ne!(push(&base, Some(&base)).unwrap(), 0);
+    assert_eq!(git(&review, &["rev-parse", target]).trim(), advanced);
+    assert_eq!(push(&base, Some(&advanced)).unwrap(), 0);
+    assert_eq!(git(&review, &["rev-parse", target]).trim(), base);
+    assert_eq!(git(&origin, &["rev-parse", "main"]).trim(), base);
+    assert!(git(
+        &local,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            "refs/heads/local-source"
+        ]
+    )
+    .trim()
+    .is_empty());
 }
 
 #[test]

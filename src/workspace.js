@@ -2380,7 +2380,7 @@ function sync(kind) {
   if(p().native) {void nativeSync(kind);return;}
   if(detached()) {
     if(kind==='fetch') syncRemotes(kind,findRemote('origin')?.name||repo().remotes[0]?.name);
-    else gitFailure('git '+kind,'Check out a branch before '+(kind==='pull'?'pulling.':'pushing.'));
+    else gitFailure('git pull','Check out a branch before pulling.');
     return;
   }
   const data=repo(), name=branchName(), counts=data.tracking[name]??={ahead:0,behind:0};
@@ -2388,33 +2388,20 @@ function sync(kind) {
   if(!source) {gitFailure('git '+kind,'No remotes configured.');return;}
   const remote=source.name, target=counts.branch||name;
   if(kind==='fetch') {syncRemotes(kind,remote);return;}
-  let result,message;
-  if(kind==='pull') {
-    if(!counts.behind) {result='Already up to date.';message='Already up to date';}
-    else {
-      const local=headIndex(), rows=rowsFor(p()), history=ancestry(rows,local);
-      let parent=source.advertised[target]??source.branches[target]??local;
-      const known=[...ancestry(rows,parent)].filter(index=>!history.has(index)).length;
-      const incoming=Math.max(known,counts.behind);
-      for(let i=known+1;i<=incoming;i++) parent=appendCommit(`Update ${target} from ${remote} (${i}/${incoming})`,[parent],[],remote);
-      source.branches[target]=source.advertised[target]=parent;
-      data.heads[name]=counts.ahead?appendCommit(`Merge ${remote}/${target}`,[local,parent]):parent;
-      if(counts.ahead) counts.ahead++;
-      counts.behind=0;
-      setCommitSelection();
-      result=counts.ahead?`Merge made by the 'ort' strategy. Integrated ${incoming} commit(s).`:`Fast-forward\n ${incoming} commit(s) integrated`;
-      message=`Pulled ${incoming} commit(s)`;
-    }
-  } else {
-    const newRef=!Object.hasOwn(source.advertised,target);
-    message=counts.ahead?`Pushed ${counts.ahead} commit(s)`:newRef?`Published ${name}`:'Everything up to date';
-    result=counts.ahead||newRef?`To ${source.url}\n   ${name} → ${target}\n   ${counts.ahead} commit(s) pushed`:'Everything up-to-date';
-    if(newRef||counts.ahead&&!counts.behind) source.branches[target]=source.advertised[target]=headIndex();
-    Object.assign(counts,{remote,branch:target});
-    counts.ahead=0;
-  }
-  const refspec=kind==='push'&&target!==name?name+':'+target:target;
-  publish(`git ${kind} ${gitPath(remote)} ${gitPath(refspec)}`,result,message);
+  const command=`git pull ${gitPath(remote)} ${gitPath(target)}`;
+  if(!counts.behind) {publish(command,'Already up to date.','Already up to date');return;}
+  const local=headIndex(), rows=rowsFor(p()), history=ancestry(rows,local);
+  let parent=source.advertised[target]??source.branches[target]??local;
+  const known=[...ancestry(rows,parent)].filter(index=>!history.has(index)).length;
+  const incoming=Math.max(known,counts.behind);
+  for(let i=known+1;i<=incoming;i++) parent=appendCommit(`Update ${target} from ${remote} (${i}/${incoming})`,[parent],[],remote);
+  source.branches[target]=source.advertised[target]=parent;
+  data.heads[name]=counts.ahead?appendCommit(`Merge ${remote}/${target}`,[local,parent]):parent;
+  if(counts.ahead) counts.ahead++;
+  counts.behind=0;
+  setCommitSelection();
+  const result=counts.ahead?`Merge made by the 'ort' strategy. Integrated ${incoming} commit(s).`:`Fast-forward\n ${incoming} commit(s) integrated`;
+  publish(command,result,`Pulled ${incoming} commit(s)`);
 }
 
 function updateSelectedBranch(ref) {
@@ -2481,32 +2468,176 @@ function branchPushRemote(name) {
   return findRemote(counts?.remote)||findRemote('origin')||repo().remotes[0];
 }
 
-function openBranchPush(name) {
-  const source=branchPushRemote(name);
-  if(!source||!Object.hasOwn(repo().heads,name)) return;
-  operationDialog('branch-push','Push Branch','up',opValue('branch',name)+
-    textField('Target branch','target','',name),'Push',`${name} → ${source.name}/${name}`);
+let pushDraft;
+
+function defaultPushTarget(branch,remote) {
+  const tracking=repo().tracking[branch];
+  return tracking?.remote===remote?tracking.branch||branch:branch;
 }
 
-function pushBranch(name,target) {
+function openBranchPush(branch) {
+  const remote=branchPushRemote(branch)?.name;
+  if(!branch||!Object.hasOwn(repo().heads,branch)) {toast('Select a local branch with commits to push.');return;}
+  if(!remote) {toast('Configure a remote before pushing.');return;}
+  pushDraft={project:p(),branch,remote,target:defaultPushTarget(branch,remote),setUpstream:!repo().tracking[branch]?.remote};
+  renderPushDialog();
+}
+
+function renderPushDialog() {
+  const draft=pushDraft;
+  if(draft?.project!==p()) return;
+  draft.force=null;
+  const remotes=repo().remotes.map(({name})=>`<option value="${esc(name)}"${name===draft.remote?' selected':''}>${esc(name)}</option>`).join('');
+  modal('Push Commits to '+draft.project.name,'up',`<form id="operation-form" data-operation="branch-push">
+    <div class="push-source">${icon('branch','sm')}<strong>Source</strong><code>${esc(draft.branch)}</code></div>
+    <div class="push-destination">
+      <label class="dialog-label">Remote<select name="remote">${remotes}</select></label>
+      <label class="dialog-label">Target branch<input name="target" type="text" value="${esc(draft.target)}" required autocomplete="off"></label>
+    </div>
+    <label class="dialog-label" id="push-existing-label">Existing branches<select name="existingTarget"></select></label>
+    <label class="push-upstream"><input type="checkbox" name="setUpstream"${draft.setUpstream?' checked':''}> Set as upstream</label>
+    <div id="push-preview" class="push-preview" role="status"></div>
+    <div class="form-error" role="status" id="operation-error"></div></form>`,
+    `<div class="push-split">
+      <button type="submit" form="operation-form" class="btn primary" id="push-submit">Push</button>
+      <details class="push-options"><summary class="btn primary" aria-label="Push options">${icon('chevron','sm')}</summary>
+        <div class="push-options-menu">${btn('push-force-review','up','Force Push…')}<small id="push-force-note"></small></div>
+      </details></div>${btn('close-dialog','','Cancel')}`);
+  const form=$('operation-form'), remote=form.elements.remote, target=form.elements.target;
+  const picker=form.elements.existingTarget;
+  function syncPicker(rebuild=false) {
+    if(rebuild) {
+      const names=Object.keys(findRemote(remote.value)?.branches||{});
+      picker.innerHTML='<option value="">Choose an existing branch…</option>'+directoryOptions(names,esc);
+      $('push-existing-label').hidden=!names.length;
+    }
+    picker.value=target.value.trim();
+    if(picker.selectedIndex<0) picker.value='';
+  }
+  remote.addEventListener('change',()=>{
+    if(target.value.trim()===defaultPushTarget(draft.branch,draft.remote)) target.value=defaultPushTarget(draft.branch,remote.value);
+    draft.remote=remote.value;
+    syncPicker(true);refreshPushPreview(form);
+  });
+  target.addEventListener('input',()=>{syncPicker();refreshPushPreview(form);});
+  picker.addEventListener('change',()=>{
+    if(picker.value) target.value=picker.value;
+    refreshPushPreview(form);
+  });
+  syncPicker(true);refreshPushPreview(form);
+}
+
+function pushTargetTip(remote,target) {
+  const model=p().native;
+  if(model) {
+    const branches=model.snapshot.remotes.find(source=>source.name===remote)?.branches;
+    return branches&&Object.hasOwn(branches,target)?branches[target]:undefined;
+  }
+  return branchTip(remoteRef(remote,target));
+}
+
+function pushParameters(form) {
+  const draft=pushDraft;
+  if(draft?.project!==p()) return;
+  const {branch}=draft, remote=form.elements.remote.value, target=form.elements.target.value.trim();
+  const sourceTip=branchTip('local:'+branch);
+  if(!sourceTip||!findRemote(remote)||target==='HEAD'||!validBranch(target)) return;
+  return {branch,remote,target,sourceTip,setUpstream:form.elements.setUpstream.checked};
+}
+
+async function refreshPushPreview(form) {
+  const draft=pushDraft, destination=pushParameters(form);
+  const preview=$('push-preview'), forceButton=$('dialog').querySelector('[data-action=push-force-review]');
+  $('operation-error').textContent='';
+  $('push-submit').disabled=!destination;
+  const lease=destination&&pushTargetTip(destination.remote,destination.target);
+  const review=destination&&lease?{...destination,lease}:null;
+  draft.review=review;
+  forceButton.disabled=!review;
+  $('push-force-note').textContent=review?'Uses the reviewed remote tip as a lease.':'Fetch the target branch before forcing a push.';
+  if(!destination) {preview.textContent='Choose a remote and enter a valid branch name.';return;}
+  if(!review) {preview.textContent='No local tracking reference for this target. Push can create a new branch.';return;}
+  const label=`Remote tip ${lease.slice(0,8)}`;
+  preview.textContent=label;
+  try {
+    const model=draft.project.native;
+    const history=model?await workspaceTool(draft.project.id,{op:'compareBranches',before:lease,after:destination.sourceTip,view:{kind:'history'}}):
+      previewSamplePush(destination);
+    if(pushDraft!==draft||draft.review!==review||!form.isConnected||!$('dialog').open) return;
+    const [incoming,outgoing]=history;
+    preview.innerHTML=`<div class="push-preview-heading"><code>${esc(label)}</code>
+      <span>${outgoing.total} outgoing · ${incoming.total} remote-only</span></div>
+      ${outgoing.commits.length?`<ul class="comparison-list">${outgoing.commits.map(([oid,message])=>
+        `<li><code>${esc(oid.slice(0,8))}</code>${esc(message)}</li>`).join('')}</ul>`:''}
+      ${outgoing.total>outgoing.commits.length?`<small>Showing the latest ${outgoing.commits.length} outgoing commits.</small>`:''}`;
+  } catch {
+    if(pushDraft===draft&&draft.review===review&&form.isConnected) preview.textContent=label+' · Commit preview unavailable.';
+  }
+}
+
+function previewSamplePush({branch,remote,target}) {
+  const rows=rowsFor(p()), local=ancestry(rows,repo().heads[branch]), other=ancestry(rows,findRemote(remote).branches[target]);
+  return [[other,local],[local,other]].map(([include,exclude])=>{
+    const commits=[...include].filter(index=>!exclude.has(index)).map(index=>rows[index])
+      .sort(dateOrder).map(row=>[row.hash,row.message]);
+    return {total:commits.length,commits:commits.slice(0,200)};
+  });
+}
+
+function openForcePushReview() {
+  const form=$('operation-form'), destination=pushParameters(form), review=pushDraft?.review;
+  if(!destination||!review||destination.remote!==review.remote||destination.target!==review.target||
+    destination.sourceTip!==review.sourceTip||pushTargetTip(review.remote,review.target)!==review.lease) {
+    $('operation-error').textContent='The push target changed. Review the branch and try again.';return;
+  }
+  Object.assign(pushDraft,{remote:destination.remote,target:destination.target,setUpstream:destination.setUpstream,
+    force:{...destination,lease:review.lease}});
+  modal('Force Push','up',`<form id="operation-form" data-operation="branch-force-push">
+    <p><code>${esc(destination.branch)}</code> → <code>${esc(destination.remote+'/'+destination.target)}</code></p>
+    <p>Expected remote tip <code>${esc(review.lease.slice(0,12))}</code></p>
+    <p>This can replace commits on the remote branch. Git will reject the push if the remote tip changed.</p>
+    <div class="form-error" id="operation-error" role="status"></div></form>`,
+    `${btn('push-back','','Back')}<button type="submit" form="operation-form" class="btn primary">Force Push</button>`);
+  $('dialog').querySelector('[data-action=push-back]').focus();
+}
+
+function submitPush(form,forced,error) {
+  const draft=pushDraft;
+  const request=forced?draft?.force:pushParameters(form);
+  if(!request||draft?.project!==p()) {error.textContent='Choose a valid source and destination.';return;}
+  const {branch,remote,target,sourceTip,lease}=request;
+  if(!findRemote(remote)||branchTip('local:'+branch)!==sourceTip||(forced&&pushTargetTip(remote,target)!==lease)) {
+    error.textContent='The source branch or reviewed remote tip changed. Review the push again.';return;
+  }
+  pushDraft=null;
+  closeDialog();
+  pushBranch(request);
+}
+
+function pushBranch(request) {
   if(p().native) {
-    const remote=branchPushRemote(name)?.name;
-    if(remote) void performNative({kind:'push',remote,branch:name,target,setUpstream:false},'Push complete');
+    void performNative({kind:'push',...request},request.lease?'Force push complete':'Push complete');
     return;
   }
-  const data=repo(), local=data.heads[name], source=branchPushRemote(name);
-  const command=`git push ${gitPath(source.name)} ${gitPath(name===target?name:name+':'+target)}`;
-  const sameTarget=data.tracking[name]?.branch===target&&data.tracking[name]?.remote===source.name;
+  pushSampleBranch(request);
+}
+
+function pushSampleBranch({branch:name,remote:remoteName,target,setUpstream,lease}) {
+  const data=repo(), local=data.heads[name], source=findRemote(remoteName);
+  const flag=lease?` --force-with-lease=refs/heads/${target}:${lease}`:'';
+  const command=`git push${flag}${setUpstream?' --set-upstream':''} ${gitPath(source.name)} ${gitPath(name+':'+target)}`;
   const remote=source.advertised[target], rows=rowsFor(p());
   const reachable=ancestry(rows,local), upstream=ancestry(rows,remote);
-  const counts=data.tracking[name]||{ahead:0,behind:0};
-  if(remote!==undefined&&!reachable.has(remote)) {
+  if(lease&&rows[remote]?.hash!==lease) {gitFailure(command,'The remote branch changed. Fetch and review it again.');return;}
+  if(!lease&&remote!==undefined&&!reachable.has(remote)) {
     gitFailure(command,`Cannot push '${name}': '${source.name}/${target}' ${upstream.has(local)?'is ahead':'has diverged'}.`);return;
   }
-  const outgoing=[...reachable].filter(index=>!upstream.has(index)).length;
-  const ahead=sameTarget?counts.ahead:outgoing;
+  const ahead=[...reachable].filter(index=>!upstream.has(index)).length;
   source.branches[target]=source.advertised[target]=local;
-  data.tracking[name]={remote:source.name,branch:target,ahead:0,behind:sameTarget?counts.behind:0};
+  const tracking=data.tracking[name];
+  if(setUpstream||(tracking?.remote===source.name&&tracking.branch===target)) {
+    data.tracking[name]={remote:source.name,branch:target,ahead:0,behind:0};
+  }
   const changed=remote!==local;
   publish(command,changed?`To ${source.url}\n   ${name} → ${target}\n   ${ahead} commit(s) pushed`:'Everything up-to-date',
     changed?`Pushed ${name} to ${source.name}/${target}`:'Everything up to date');
@@ -4169,7 +4300,8 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'open':void openFolder();return;
     case 'path':openPath();return;
-    case 'fetch':case 'pull':case 'push':sync(key);return;
+    case 'fetch':case 'pull':sync(key);return;
+    case 'push':openBranchPush(detached()?'':repo().branch);return;
     case 'update-project':
       if(p().native) {
         const project=p();
@@ -4196,6 +4328,8 @@ function runAction(action,source,clickCount=0,modifiers) {
       operationDialog(key,'Rename branch','edit',textField('Branch name','name','',value)+opValue('old',value),
         'Rename',`Rename '${value}'.`);return;
     case 'branch-push':openBranchPush(value);return;
+    case 'push-force-review':openForcePushReview();return;
+    case 'push-back':renderPushDialog();return;
     case 'branch-delete-selected':openBranchDelete(state.selectedBranchRefs.length?state.selectedBranchRefs:[selectedBranchRef()]);return;
     case 'branch-delete':openBranchDelete([value]);return;
     case 'branch-create':case 'branch-new': {
@@ -4556,13 +4690,7 @@ function submitOperation(form) {
     selectCommit(row.hash,true);
     $('log-rows').querySelector('.commit-row.selected')?.focus({preventScroll:true});return;
   }
-  if(id==='branch-push') {
-    if(!validBranch(values.target)) {error.textContent='Enter a valid target branch name.';return;}
-    if(!Object.hasOwn(repo().heads,values.branch)||!branchPushRemote(values.branch)) {
-      error.textContent='This branch is unavailable for push.';return;
-    }
-    closeDialog();pushBranch(values.branch,values.target);return;
-  }
+  if(id==='branch-push'||id==='branch-force-push') {submitPush(form,id==='branch-force-push',error);return;}
   if(id==='rebase-interactive') {
     const plan=interactiveRebasePlan(values.revision);
     if(!plan) {error.textContent='The rebase range has changed.';return;}
@@ -4726,7 +4854,7 @@ $('folder-input').addEventListener('change',event=>{
   if(name) addProject(name,'Folder: '+name);
 });
 $('dialog').addEventListener('close',()=>{
-  if(!$('dialog').open) {branchComparison=null;branchDeletion=null;}
+  if(!$('dialog').open) {branchComparison=null;branchDeletion=null;pushDraft=null;}
   if(!$('dialog').open&&dialogReturn?.isConnected&&document.activeElement===document.body) dialogReturn.focus({preventScroll:true});
 });
 
@@ -5137,8 +5265,7 @@ function nativeSync(kind) {
   const branch=repo().branch, counts=repo().tracking[branch], remote=branchPushRemote(branch)?.name;
   if(!remote) {toast('Configure a remote before synchronizing');return;}
   const target=counts?.branch||branch;
-  if(kind==='pull') return performNative({kind:'pull',remote,branch:target},'Pull complete');
-  return performNative({kind:'push',remote,branch,target,setUpstream:!counts},'Push complete');
+  return performNative({kind:'pull',remote,branch:target},'Pull complete');
 }
 
 function nativeStage(shouldStage,scope,hunkIndex) {

@@ -557,7 +557,15 @@ async function run() {
       'real commit',
     );
     assert.match(git(repo, 'diff'), /updated second hunk/);
+    await waitText('.branch-quick .ahead', '1');
     await click('[data-action="push"]');
+    await waitText('#dialog[open]', 'Push Commits to');
+    assert.deepEqual(await evaluate(`[
+      document.querySelector('#operation-form [name=remote]').value,
+      document.querySelector('#operation-form [name=target]').value
+    ]`), ['origin','main']);
+    await waitText('#push-preview', 'Desktop verified commit');
+    await click('#push-submit');
     await until(
       () => git(remote, 'log', '-1', '--format=%s').trim() === 'Desktop verified commit',
       'remote push',
@@ -566,6 +574,7 @@ async function run() {
     await waitText('#log-rows', 'Desktop verified commit');
     await click('#view-tools [data-action="console-toggle"]');
     await waitText('#console-output', 'git push');
+    await verifyPushControls();
     await click('[data-action="tab:changes"]');
     fs.writeFileSync(path.join(repo, 'watched.txt'), 'watcher\n');
     await waitText('#workspace', 'watched.txt');
@@ -682,6 +691,88 @@ async function run() {
     await click('#popover [title="generated/build-0000.cmake"]');
     await checkLocalLines('working','generated/build-0000.cmake',[16,0]);
     console.log('PASS Changes expands and collapses both sides, preserves directory state across reload and reveals the selected Diff file');
+    async function verifyPushControls() {
+      diagnostics = () => evaluate(`JSON.stringify({
+        dialog:document.querySelector('#dialog[open]')?.innerText,
+        toast:document.querySelector('#toast')?.textContent,
+        console:document.querySelector('#console-output')?.textContent?.slice(-1800)
+      })`);
+      if(await evaluate('document.querySelector("#branch-favorites").getAttribute("aria-pressed")==="true"')) {
+        await click('#branch-favorites');
+      }
+      const review = path.join(base, 'review remote.git');
+      fs.mkdirSync(review);
+      git(review,'init','--bare','-b','main');
+      git(repo,'remote','add','review',pathToFileURL(review).href);
+      const branch = 'push/local', target = 'team/review';
+      git(repo,'branch','--no-track',branch,statsBase);
+      const targetRef = 'refs/heads/'+target;
+      const readTarget = () => git(review,'for-each-ref','--format=%(objectname)',targetRef).trim();
+      const start = git(repo,'rev-parse',branch).trim();
+      const primary = git(remote,'rev-parse','main').trim();
+      const open = async () => {
+        await click(actionSelector('branch:local:'+branch),1,0,'right');
+        await click(menuAction('branch-push:'+branch));
+        await waitText('#dialog[open]',branch);
+        await until(() => evaluate('!!document.querySelector("#operation-form [name=remote] option[value=review]")'),'alternate remote available');
+        await evaluate(`(() => {
+          const form=document.querySelector('#operation-form');
+          form.elements.remote.value='review';
+          form.elements.remote.dispatchEvent(new Event('change',{bubbles:true}));
+          form.elements.target.value=${JSON.stringify(target)};
+          form.elements.target.dispatchEvent(new Event('input',{bubbles:true}));
+          form.elements.setUpstream.checked=false;
+        })()`);
+      };
+      const forceReview = async () => {
+        await click('.push-options > summary');
+        await click(actionSelector('push-force-review'));
+        await waitText('#dialog-title','Force Push');
+      };
+      const openAtTip = tip => until(async () => {
+        await open();
+        if(await evaluate(`document.querySelector('#push-preview').textContent.includes(${JSON.stringify(tip.slice(0,8))})`)) return true;
+        await click(actionSelector('close-dialog'));
+        return false;
+      }, 'push preview shows the reviewed remote tip');
+      await waitText('#tree-items','review');
+      await open();
+      assert.equal(await evaluate('document.querySelector("[data-action=push-force-review]").disabled'),true);
+      await click(actionSelector('close-dialog'));
+      assert.equal(readTarget(),'');
+      await open();
+      await click('#push-submit');
+      await until(() => readTarget()===start,'push to an alternate remote and target');
+      git(repo,'push','review','HEAD:'+targetRef);
+      git(repo,'fetch','review');
+      await until(() => evaluate(`!!document.querySelector(${JSON.stringify(actionSelector('branch:remote:review:'+target))})`),'review branch tracked');
+      await openAtTip(primary);
+      await waitText('#push-preview','remote-only');
+      assert.ok(await evaluate('document.querySelector("#operation-form optgroup[label=\'team/\']")?.textContent.includes("review")'));
+      await forceReview();
+      await click(actionSelector('push-back'));
+      assert.equal(await evaluate('document.querySelector("#operation-form [name=target]").value'),target);
+      await forceReview();
+      await waitText('#dialog',primary.slice(0,12));
+      const advanced=git(repo,'commit-tree',primary+'^{tree}','-p',primary,'-m','Remote moved after review').trim();
+      git(repo,'push',pathToFileURL(review).href,advanced+':'+targetRef);
+      await click('#dialog button[type=submit]');
+      await until(() => evaluate('!document.querySelector("#dialog").open'),'force confirmation submitted');
+      await waitText('#console-output','stale info');
+      assert.equal(readTarget(),advanced);
+      git(repo,'fetch','review');
+      await until(() => evaluate(`Array.from(document.querySelectorAll('#log-rows .commit-row')).some(row=>row.textContent.includes('Remote moved after review'))`),'new remote tip visible in Log');
+      await openAtTip(advanced);
+      await forceReview();
+      await waitText('#dialog',advanced.slice(0,12));
+      await click('#dialog button[type=submit]');
+      await until(() => readTarget()===start,'guarded force push updates only the chosen branch');
+      assert.equal(git(remote,'rev-parse','main').trim(),primary);
+      assert.equal(git(repo,'rev-parse','HEAD').trim(),primary);
+      assert.equal(git(repo,'for-each-ref','--format=%(upstream)','refs/heads/'+branch).trim(),'');
+      console.log('PASS Push dialog selects source, alternate remote and target, and force push rejects a stale lease');
+    }
+
     async function verifyBranchControls() {
       await click(actionSelector('branch-directories:collapse'));
       assert.equal(await evaluate('document.querySelectorAll("#tree-items [aria-expanded=true]").length'),0);

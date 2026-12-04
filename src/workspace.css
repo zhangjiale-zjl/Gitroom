@@ -419,6 +419,20 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .dialog-content {padding: 11px}
 .dialog-content p {color: var(--muted); margin: 6px 0; line-height: 1.5; overflow-wrap: anywhere}
 .dialog-label {display: grid; gap: 5px; margin-bottom: 8px}
+.dialog:has(.push-source) {width: min(620px,calc(100vw - 24px))}
+.push-source {display: flex; align-items: center; gap: 8px; padding: 8px; margin-bottom: 12px; background: var(--panel); border-radius: 5px}
+.push-source code {overflow-wrap: anywhere}
+.push-destination {display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 10px}
+.push-destination :is(select,input), #push-existing-label select {min-width: 0; width: 100%}
+.push-upstream {display: flex; align-items: center; gap: 6px; font-size: 12px}
+.push-preview {max-height: 31dvh; overflow: auto; margin-top: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted)}
+.push-preview-heading {display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px}
+.push-split {display: flex; position: relative}
+.push-split > .btn {border-start-end-radius: 0; border-end-end-radius: 0}
+.push-options summary {list-style: none; cursor: pointer; border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 1px solid var(--raised-line)}
+.push-options summary::-webkit-details-marker {display: none}
+.push-options-menu {position: absolute; z-index: 3; inset: auto 0 calc(100% + 5px) auto; width: 188px; display: grid; padding: 6px; background: var(--raised); border: 1px solid var(--raised-line); border-radius: 6px; box-shadow: var(--shadow)}
+.push-options-menu small {color: var(--muted); padding: 4px 6px}
 .dialog-content textarea {width: 100%; resize: vertical}
 .window-close-dialog {width: min(420px,calc(100vw - 24px))}
 .window-close-head {display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 0 22px}

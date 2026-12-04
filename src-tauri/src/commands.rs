@@ -74,6 +74,8 @@ pub enum Action {
         branch: String,
         target: String,
         set_upstream: bool,
+        source_tip: Option<String>,
+        lease: Option<String>,
     },
     UpdateBranch {
         remote: String,
@@ -371,17 +373,45 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
             branch,
             target,
             set_upstream,
+            source_tip,
+            lease,
         } => {
-            let refspec = format!(
-                "refs/heads/{}:refs/heads/{}",
-                reference(&branch)?,
-                reference(&target)?
-            );
-            let mut args = vec!["push"];
+            let local = format!("refs/heads/{}", reference(&branch)?);
+            let destination = format!("refs/heads/{}", reference(&target)?);
+            let remote = name(&remote)?;
+            reader
+                .git
+                .find_remote(remote)
+                .map_err(|error| error.to_string())?;
+            if let Some(expected) = source_tip.as_deref() {
+                let expected =
+                    git2::Oid::from_str(oid(expected)?).map_err(|error| error.to_string())?;
+                let current = reader
+                    .git
+                    .refname_to_id(&local)
+                    .map_err(|error| error.to_string())?;
+                if current != expected {
+                    return Err("The source branch changed. Review the push again.".into());
+                }
+            } else if lease.is_some() {
+                return Err("Review the source branch before forcing a push.".into());
+            }
+            let refspec = format!("{local}:{destination}");
+            let lease_arg = lease
+                .as_deref()
+                .map(|expected| {
+                    oid(expected)
+                        .map(|expected| format!("--force-with-lease={destination}:{expected}"))
+                })
+                .transpose()?;
+            let mut args = vec!["push", "--no-follow-tags"];
+            if let Some(lease) = lease_arg.as_deref() {
+                args.push(lease);
+            }
             if set_upstream {
                 args.push("--set-upstream");
             }
-            args.extend([name(&remote)?, &refspec]);
+            args.extend([remote, &refspec]);
             Invocation::new(args)
         }
         Action::UpdateBranch {
