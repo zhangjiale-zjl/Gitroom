@@ -2213,9 +2213,13 @@ function openBranchDelete(refs) {
         value="${esc(name)}"${worktree?' disabled':''}><code>${esc(name)}</code>
         ${worktree?`<small>${worktree.current?'Current branch':'Checked out in '+esc(worktree.path)}</small>`:''}</label>`).join('')}</fieldset>`;
   }).join('');
+  const force=targets.some(ref=>ref.startsWith('local:'))?`<fieldset class="branch-choices"><legend>Local deletion</legend>
+    <label><input type="checkbox" name="forceLocal"><span>Force delete selected local branches</span>
+      <small>Allows deletion of unmerged branches. Their commits may no longer be reachable from any branch.</small></label>
+    </fieldset>`:'';
   branchDeletion={project:p(),targets:targets.map(ref=>({ref,tip:branchTip(ref)}))};
   operationDialog('branch-delete',multiple?'Delete Branches':remoteBranch(targets[0])?'Delete remote branch':'Delete local branch',
-    'branch',list+choices,'Delete',multiple?`Delete ${targets.length} selected ${targets.length===1?'branch':'branches'}?`:`Delete '${label(targets[0])}'?`);
+    'branch',list+choices+force,'Delete',multiple?`Delete ${targets.length} selected ${targets.length===1?'branch':'branches'}?`:`Delete '${label(targets[0])}'?`);
 }
 
 function submitBranchDelete(form,error) {
@@ -2230,11 +2234,12 @@ function submitBranchDelete(form,error) {
     error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
   }
   const seen=new Set();
-  const batch=plan.targets.map(({ref})=>{
+  const force=Boolean(form.querySelector('[name=forceLocal]:checked'));
+  const batch=plan.targets.map(({ref,tip})=>{
     const locals=selected.filter(input=>input.dataset.ref===ref&&!seen.has(input.value)).map(input=>{
       seen.add(input.value);return input.value;
     });
-    return {ref,locals};
+    return {ref,locals,forceTip:force&&ref.startsWith('local:')?tip:undefined};
   });
   branchDeletion=null;
   closeDialog();
@@ -2243,13 +2248,13 @@ function submitBranchDelete(form,error) {
 
 function deleteBranches(batch) {
   if(!p().native) {
-    for(const {ref,locals} of batch) deleteSampleBranch(ref,locals);
+    for(const {ref,locals,forceTip} of batch) deleteSampleBranch(ref,locals,forceTip);
     return;
   }
   const project=p();
-  const actions=batch.map(({ref,locals})=>{
+  const actions=batch.map(({ref,locals,forceTip})=>{
     const remote=remoteBranch(ref);
-    return {kind:'deleteBranch',branch:remote?.name??ref.slice(6),remote:remote?.source.name,localBranches:locals};
+    return {kind:'deleteBranch',branch:remote?.name??ref.slice(6),remote:remote?.source.name,localBranches:locals,forceTip};
   });
   const refs=new Set(batch.flatMap(({ref,locals})=>[ref,...locals.map(name=>'local:'+name)]));
   const action=actions.length===1?actions[0]:{kind:'branchBatch',actions};
@@ -2263,7 +2268,7 @@ function deleteBranches(batch) {
   });
 }
 
-function deleteSampleBranch(ref,locals) {
+function deleteSampleBranch(ref,locals,forceTip) {
   const data=repo(), label=filterLabel('branch',ref);
   const remote=remoteBranch(ref);
   let message=`Deleted ${label}`;
@@ -2288,9 +2293,14 @@ function deleteSampleBranch(ref,locals) {
     if(kept.length) message+=`. Kept local: ${kept.join(', ')}`;
     else if(locals.length) message+=` and local: ${locals.join(', ')}`;
   } else {
-    const command='git branch -d -- '+gitPath(label);
+    const command='git branch '+(forceTip?'-D':'-d')+' -- '+gitPath(label);
     if(allWorktrees().some(tree=>tree.branch===label)) {
       gitFailure(command,`Branch '${label}' is checked out in a worktree.`);return;
+    }
+    const tracking=data.tracking[label];
+    const base=findRemote(tracking?.remote)?.branches[tracking?.branch]??headIndex();
+    if(!forceTip&&!ancestry(rowsFor(p()),base).has(data.heads[label])) {
+      gitFailure(command,`Branch '${label}' is not fully merged.`);return;
     }
     delete data.heads[label];
     delete data.tracking[label];

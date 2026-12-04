@@ -800,6 +800,29 @@ async function run() {
       assert.ok(heads(repo).includes('main')&&heads(repo).includes('spare-alias'));
       console.log('PASS Ctrl and Shift branch selection, two-branch history and file Diff, update and confirmed batch deletion');
 
+      const unmergedTip=git(repo,'commit-tree',statsHead+'^{tree}','-p',statsHead,'-m','Unmerged local work').trim();
+      const unmergedBranches=['force-delete-a','force-delete-b'];
+      for(const name of unmergedBranches) {
+        git(repo,'branch','--no-track',name,unmergedTip);
+        git(repo,'config','branch.'+name+'.remote','origin');
+        git(repo,'config','branch.'+name+'.merge','refs/heads/'+name);
+      }
+      await click(action('branch:local:force-delete-a'));
+      await click(action('branch:local:force-delete-b'),1,2);
+      await click('#branch-delete-selected');
+      const force='#dialog [name=forceLocal]';
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(force)})?.checked`),false);
+      await click('#dialog button[type=submit]');
+      await waitText('#console-output','Branch batch: 0 succeeded, 2 failed');
+      await waitText('#console-output',"Delete force-delete-a: error:");
+      await waitText('#console-output','is not fully merged');
+      assert.ok(unmergedBranches.every(name=>heads(repo).includes(name)));
+      await click('#branch-delete-selected');
+      await click(force);
+      await click('#dialog button[type=submit]');
+      await until(() => unmergedBranches.every(name=>!heads(repo).includes(name)), 'explicit force deletion completed');
+      console.log('PASS default deletion keeps unmerged branches, batch report explains why and explicit force deletes both');
+
       git(repo, 'worktree', 'remove', '--', branchChoiceWorktree);
       await click(action('branch:all'));
       console.log('PASS alphabetic folder-first branch tree, remote-only and selected local deletion, worktree protection');

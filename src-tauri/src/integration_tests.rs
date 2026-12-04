@@ -268,32 +268,74 @@ fn branch_batch_continues_after_git_refuses_a_branch() {
     initialize(path);
     git(path, &["commit", "--allow-empty", "-m", "Base"]);
     git(path, &["branch", "merged"]);
+    let head = git(path, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(path, &["switch", "-c", "unmerged"]);
+    git(path, &["commit", "--allow-empty", "-m", "Branch-only work"]);
+    let unmerged = git(path, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(path, &["switch", "main"]);
+    git(path, &["remote", "add", "origin", "."]);
+    git(path, &["config", "branch.unmerged.remote", "origin"]);
+    git(
+        path,
+        &["config", "branch.unmerged.merge", "refs/heads/unmerged"],
+    );
     let workspaces = Workspaces::default();
     let workspace = workspaces.open(path.to_str().unwrap()).unwrap();
-    let delete = |branch: &str| Action::DeleteBranch {
+    let delete = |branch: &str, force_tip: Option<&str>| Action::DeleteBranch {
         branch: branch.into(),
         remote: None,
+        force_tip: force_tip.map(str::to_owned),
         local_branches: vec![],
     };
     let events = Mutex::new(Vec::<Event>::new());
     let result = workspace
         .execute(
             Action::BranchBatch {
-                actions: vec![delete("main"), delete("merged")],
+                actions: vec![
+                    delete("main", None),
+                    delete("unmerged", None),
+                    delete("merged", None),
+                ],
             },
             &|event| events.lock().unwrap().push(event),
         )
         .unwrap();
     assert_eq!(result, 1);
     assert_eq!(
+        git(path, &["branch", "--format=%(refname:short)"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["main", "unmerged"]
+    );
+    let events = events.into_inner().unwrap();
+    let summary = events
+        .iter()
+        .position(|event| event.text.contains("1 succeeded, 2 failed"))
+        .unwrap();
+    assert_eq!(events[summary + 1].stream, "stderr");
+    assert!(events[summary + 1].text.contains("Delete unmerged: error:"));
+    assert!(events[summary + 1].text.contains("not fully merged"));
+    assert!(events[summary + 1].text.contains("Delete main: error:"));
+    let stale = workspace
+        .execute(delete("unmerged", Some(&head)), &|_| {})
+        .unwrap_err();
+    assert!(stale.contains("changed"));
+    assert_ne!(
+        workspace
+            .execute(delete("main", Some(&head)), &|_| {})
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        workspace
+            .execute(delete("unmerged", Some(&unmerged)), &|_| {})
+            .unwrap(),
+        0
+    );
+    assert_eq!(
         git(path, &["branch", "--format=%(refname:short)"]).trim(),
         "main"
     );
-    assert!(events
-        .into_inner()
-        .unwrap()
-        .iter()
-        .any(|event| event.text.contains("1 succeeded, 1 failed")));
 }
 
 #[test]
@@ -437,6 +479,7 @@ fn remote_deletion_checks_tracking_and_preserves_local_work_on_failure() {
             Action::DeleteBranch {
                 branch: "topic".into(),
                 remote: Some("origin".into()),
+                force_tip: None,
                 local_branches: locals.iter().map(|local| (*local).to_owned()).collect(),
             },
             &|_| {},
