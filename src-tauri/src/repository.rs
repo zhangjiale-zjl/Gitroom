@@ -1,11 +1,13 @@
 use git2::{
-    Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, Oid, Patch, Repository, Sort, Status,
-    StatusOptions,
+    AttrCheckFlags, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, FileMode, Oid, Patch,
+    Repository, Sort, Status, StatusOptions,
 };
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
+    fs::File as WorktreeFile,
     hash::{Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -13,6 +15,8 @@ pub type Result<T> = std::result::Result<T, String>;
 pub type File = (char, String, usize, usize);
 pub type Line = (u32, u32, char, String);
 type LineTotals = (usize, usize);
+const LINE_COUNT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_DIRECT_LINE_COUNT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Serialize)]
 pub struct BranchHistory {
@@ -281,36 +285,57 @@ impl Reader {
             .renames_head_to_index(true)
             .renames_index_to_workdir(true);
         let statuses = self.git.statuses(Some(&mut options)).map_err(error)?;
-        let mut changed = Status::empty();
-        for entry in statuses.iter() {
-            changed |= entry.status();
+        let changed = statuses
+            .iter()
+            .fold(Status::empty(), |all, entry| all | entry.status());
+        let mut staged_totals = HashMap::new();
+        let staged = Status::INDEX_NEW
+            | Status::INDEX_DELETED
+            | Status::INDEX_RENAMED
+            | Status::INDEX_MODIFIED
+            | Status::INDEX_TYPECHANGE;
+        if changed.intersects(staged) {
+            let _ = self.collect_local_line_totals(
+                "index",
+                changed.contains(Status::INDEX_RENAMED),
+                false,
+                &mut staged_totals,
+            );
         }
-        let collect = |side, flags, rename| {
-            if !changed.intersects(flags) {
-                return HashMap::new();
+        let mut unstaged_totals = HashMap::new();
+        let working_renames = changed.contains(Status::WT_RENAMED);
+        let mut include_untracked = working_renames;
+        if changed.contains(Status::WT_NEW) && !working_renames {
+            let mut buffer = [0; LINE_COUNT_BUFFER_BYTES];
+            for entry in statuses
+                .iter()
+                .filter(|entry| entry.status().contains(Status::WT_NEW))
+            {
+                let stat = entry.index_to_workdir().and_then(|delta| {
+                    let path = delta.old_file().path_bytes()?;
+                    let lines = self.untracked_line_totals(&delta, &mut buffer)?;
+                    Some((path.to_vec(), lines))
+                });
+                if let Some((path, lines)) = stat {
+                    unstaged_totals.insert(path, lines);
+                } else {
+                    include_untracked = true;
+                }
             }
-            self.local_line_totals(side, changed.contains(rename))
-                .unwrap_or_default()
-        };
-        let staged_totals = collect(
-            "index",
-            Status::INDEX_NEW
-                | Status::INDEX_DELETED
-                | Status::INDEX_RENAMED
-                | Status::INDEX_MODIFIED
-                | Status::INDEX_TYPECHANGE,
-            Status::INDEX_RENAMED,
-        );
-        let unstaged_totals = collect(
-            "working",
-            Status::WT_NEW
-                | Status::WT_DELETED
-                | Status::WT_RENAMED
-                | Status::WT_MODIFIED
-                | Status::WT_TYPECHANGE
-                | Status::CONFLICTED,
-            Status::WT_RENAMED,
-        );
+        }
+        let working = Status::WT_DELETED
+            | Status::WT_RENAMED
+            | Status::WT_MODIFIED
+            | Status::WT_TYPECHANGE
+            | Status::CONFLICTED;
+        if include_untracked || changed.intersects(working) {
+            let _ = self.collect_local_line_totals(
+                "working",
+                working_renames,
+                include_untracked,
+                &mut unstaged_totals,
+            );
+        }
         let totals_for = |totals: &HashMap<_, _>, delta: Option<DiffDelta<'_>>| {
             totals.get(delta?.old_file().path_bytes()?).copied()
         };
@@ -652,7 +677,7 @@ impl Reader {
                     filtered
                 }
             }
-            "index" | "working" => self.local_diff(side, diff_options(Some(path)))?,
+            "index" | "working" => self.local_diff(side, diff_options(Some(path)), true)?,
             _ => return Err("Unsupported Diff view.".into()),
         };
         let index = diff.deltas().position(|delta| {
@@ -682,10 +707,16 @@ impl Reader {
         Ok(diff)
     }
 
-    fn local_line_totals(&self, side: &str, renames: bool) -> Result<HashMap<Vec<u8>, LineTotals>> {
+    fn collect_local_line_totals(
+        &self,
+        side: &str,
+        renames: bool,
+        include_untracked: bool,
+        totals: &mut HashMap<Vec<u8>, LineTotals>,
+    ) -> Result<()> {
         let mut options = diff_options(None);
         options.context_lines(0);
-        let mut diff = self.local_diff(side, options)?;
+        let mut diff = self.local_diff(side, options, include_untracked)?;
         if renames {
             diff.find_similar(Some(
                 DiffFindOptions::new()
@@ -694,21 +725,80 @@ impl Reader {
             ))
             .map_err(error)?;
         }
-        let mut totals = HashMap::with_capacity(diff.deltas().len());
         for (index, delta) in diff.deltas().enumerate() {
             if let Some(path) = delta.old_file().path_bytes() {
+                if totals.contains_key(path) {
+                    continue;
+                }
                 // A path can disappear between the status scan and patch generation.
-                if let Ok(patch) = Patch::from_diff(&diff, index) {
-                    if let Ok(lines) = patch_line_totals(patch.as_ref()) {
-                        totals.insert(path.to_vec(), lines);
-                    }
+                let Ok(patch) = Patch::from_diff(&diff, index) else {
+                    continue;
+                };
+                if let Ok(lines) = patch_line_totals(patch.as_ref()) {
+                    totals.insert(path.to_vec(), lines);
                 }
             }
         }
-        Ok(totals)
+        Ok(())
     }
 
-    fn local_diff(&self, side: &str, mut options: DiffOptions) -> Result<Diff<'_>> {
+    fn untracked_line_totals(
+        &self,
+        delta: &DiffDelta<'_>,
+        buffer: &mut [u8],
+    ) -> Option<LineTotals> {
+        if delta.status() != Delta::Untracked {
+            return None;
+        }
+        let file = delta.new_file();
+        if !matches!(file.mode(), FileMode::Blob | FileMode::BlobExecutable)
+            || file.size() > MAX_DIRECT_LINE_COUNT_BYTES
+        {
+            return None;
+        }
+        let path = file.path()?;
+        let attribute = |name| {
+            self.git
+                .get_attr_bytes(path, name, AttrCheckFlags::FILE_THEN_INDEX)
+        };
+        if attribute("diff").ok()?.is_some() {
+            return None;
+        }
+        let mut input = WorktreeFile::open(self.git.workdir()?.join(path)).ok()?;
+        let mut size = 0;
+        let mut lines = 0;
+        let mut last = None;
+        let mut could_expand_ident = false;
+        loop {
+            let read = input.read(buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            let chunk = &buffer[..read];
+            size += read as u64;
+            if size > file.size() || chunk.contains(&0) {
+                return None;
+            }
+            lines += chunk.iter().filter(|&&byte| byte == b'\n').count();
+            last = chunk.last().copied();
+            could_expand_ident |= chunk.contains(&b'$');
+        }
+        // The bundled libgit2 clean filters are CRLF normalization and ident collapse.
+        if size != file.size() || (could_expand_ident && attribute("ident").ok()?.is_some()) {
+            return None;
+        }
+        Some((
+            lines + usize::from(last.is_some_and(|byte| byte != b'\n')),
+            0,
+        ))
+    }
+
+    fn local_diff(
+        &self,
+        side: &str,
+        mut options: DiffOptions,
+        include_untracked: bool,
+    ) -> Result<Diff<'_>> {
         options.include_typechange(true);
         if side == "index" {
             let tree = self
@@ -721,9 +811,9 @@ impl Reader {
                 .map_err(error)
         } else {
             options
-                .include_untracked(true)
-                .show_untracked_content(true)
-                .recurse_untracked_dirs(true);
+                .include_untracked(include_untracked)
+                .show_untracked_content(include_untracked)
+                .recurse_untracked_dirs(include_untracked);
             self.git
                 .diff_index_to_workdir(None, Some(&mut options))
                 .map_err(error)

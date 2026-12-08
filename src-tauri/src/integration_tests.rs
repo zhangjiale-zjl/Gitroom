@@ -454,6 +454,11 @@ fn status_counts_local_lines_per_side_before_opening_diffs() {
         .collect::<String>();
     fs::write(path.join("old.txt"), &original).unwrap();
     fs::write(path.join("deleted.txt"), "remove one\nremove two").unwrap();
+    fs::write(
+        path.join(".gitattributes"),
+        "forced-binary.txt -diff\nforced-text.txt diff\nident.txt ident\n",
+    )
+    .unwrap();
     git(path, &["add", "."]);
     git(path, &["commit", "-m", "Base"]);
 
@@ -466,6 +471,15 @@ fn status_counts_local_lines_per_side_before_opening_diffs() {
     fs::write(path.join("新增.txt"), "first\r\nsecond\nthird").unwrap();
     fs::write(path.join("empty.txt"), "").unwrap();
     fs::write(path.join("binary.bin"), [0, 1, 2]).unwrap();
+    fs::write(path.join("forced-binary.txt"), "text marked as binary\n").unwrap();
+    fs::write(path.join("forced-text.txt"), b"forced\0text\nlast line").unwrap();
+    fs::write(path.join("ident.txt"), "$Id: line one\nline two $\n").unwrap();
+    const LONG_LINE_BYTES: usize = 128 * 1024;
+    fs::write(
+        path.join("long-lines.txt"),
+        "x".repeat(LONG_LINE_BYTES) + "\nlast line",
+    )
+    .unwrap();
 
     let workspace = Workspaces::default().open(path.to_str().unwrap()).unwrap();
     let changes = serde_json::to_value(workspace.status().unwrap()).unwrap();
@@ -479,8 +493,26 @@ fn status_counts_local_lines_per_side_before_opening_diffs() {
         serde_json::json!([0, 2])
     );
     assert_eq!(get("新增.txt")["workingTotals"], serde_json::json!([3, 0]));
-    for name in ["empty.txt", "binary.bin"] {
+    for name in ["empty.txt", "binary.bin", "forced-binary.txt"] {
         assert_eq!(get(name)["workingTotals"], serde_json::json!([0, 0]));
+    }
+    for name in ["forced-text.txt", "long-lines.txt"] {
+        assert_eq!(get(name)["workingTotals"], serde_json::json!([2, 0]));
+    }
+    for name in [
+        "forced-binary.txt",
+        "forced-text.txt",
+        "ident.txt",
+        "long-lines.txt",
+    ] {
+        let patch = workspace
+            .diff(workspace.version(), "working", None, name)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            get(name)["workingTotals"],
+            serde_json::json!([patch.item.2, patch.item.3])
+        );
     }
 }
 
