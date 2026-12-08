@@ -1,11 +1,23 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const net = require('node:net');
 
-const exe = path.resolve(process.argv[2] || 'Gitroom.exe');
+const args = process.argv.slice(2);
+const interactive = args.includes('--interactive');
+const exe = path.resolve(args.find(arg => arg !== '--interactive') || 'Gitroom.exe');
+const isolatedDesktop = /^GitroomTest-[0-9a-f]{32}$/.test(process.env.GITROOM_TEST_DESKTOP || '');
+if (process.platform === 'win32' && !interactive && !isolatedDesktop) {
+  const runner = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', path.join(__dirname, 'background-desktop.ps1'),
+    '-Node', process.execPath, '-Suite', __filename, '-Executable', exe,
+  ], { windowsHide: true, stdio: 'inherit' });
+  if (runner.error) throw runner.error;
+  process.exit(runner.status ?? 1);
+}
 const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gitroom-acceptance-'));
 // A real repository may legitimately share a name with a browser demo.
 const repo = path.join(base, 'relay-engine');
@@ -159,6 +171,14 @@ async function run() {
         throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
       return response.result.value;
     }
+    function activate(selector) {
+      return until(() => evaluate(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node || node.disabled || !node.getClientRects().length) return false;
+        node.click();
+        return true;
+      })()`), selector);
+    }
     async function click(selector, count = 1, modifiers = 0, button = 'left') {
       const point = await until(() => evaluate(
         '(()=>{const node=document.querySelector(' +
@@ -214,7 +234,8 @@ async function run() {
       assert.doesNotMatch(await evaluate('document.body.innerText'), /relay-engine|orbit-dashboard|fjord-cli|Sample registration/);
     }
     await checkLauncher();
-    await call('Page.bringToFront');
+    if (interactive) await call('Page.bringToFront');
+    else await call('Emulation.setFocusEmulationEnabled', { enabled: true });
     const closeDialog = '.window-close-dialog[open]';
     const closeFile = path.join(appData, 'window-close.json');
     const settings = '#settings-dialog[open]';
@@ -553,6 +574,7 @@ async function run() {
     await assertGrouping(true);
     await assertDirectoryStats(docsDirectory, stats['docs/notes.txt']);
     console.log('PASS Changed files groups by default, retains explicit flat layout and loads existing project preferences');
+    await waitText('#tab-changes .badge', '1');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".project-tab"), tab=>tab.dataset.tabId)'), [current]);
     await click('#project-add');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#project-options .project-option"), item=>item.dataset.action)'), ['project:'+current]);
@@ -581,7 +603,7 @@ async function run() {
       () => evaluate('document.querySelectorAll("[data-action^=stage-hunk]").length===2'),
       'two worktree hunks',
     );
-    await click('[data-action="stage-hunk:0"]');
+    await activate('[data-action="stage-hunk:0"]');
     await until(
       () =>
         evaluate('document.querySelector(".commit-target .badge")?.textContent.includes("1 staged")'),
@@ -849,8 +871,8 @@ async function run() {
 
       const remoteRow = name => action('branch:remote:origin:' + name);
       const openDelete = async name => {
-        await click(remoteRow(name));
-        await click('#branch-delete-selected');
+        await activate(remoteRow(name));
+        await activate('#branch-delete-selected');
         await waitText('#dialog[open]', 'Delete remote branch');
       };
       const choices = () => evaluate(`Array.from(document.querySelectorAll('#dialog input[name=localBranch]'),
@@ -1174,12 +1196,25 @@ async function run() {
         for (const [tab, directory] of [[linkedId, linked], [current, repo]]) {
           const item = await openFolderMenu(tab);
           assert.equal(await currentTab(), current);
-          const existing = explorer();
-          await click(item);
-          const args = ['-ExpectedFolder', directory];
-          if (existing) args.push('-ExistingWindows', existing);
-          explorer(...args);
+          if (interactive) {
+            const existing = explorer();
+            await click(item);
+            const args = ['-ExpectedFolder', directory];
+            if (existing) args.push('-ExistingWindows', existing);
+            explorer(...args);
+          } else {
+            for (const type of ['keyDown', 'keyUp']) {
+              await call('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape' });
+            }
+            await until(() => evaluate('document.querySelector("#popover").hidden'), 'project menu dismissed');
+          }
           assert.equal(await currentTab(), current);
+        }
+        if (!interactive) {
+          await click('#project-' + linkedId);
+          await checkAuthor('Linked QA <linked-qa@example.invalid>');
+          await click('#project-' + current);
+          await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
         }
         await act('tab:worktrees');
         await act('worktree:' + linked);
@@ -1192,7 +1227,9 @@ async function run() {
         await waitText('#toast', 'Repository folder is unavailable');
         assert.equal(await currentTab(), current);
         await act('close-project:' + linkedId);
-        console.log('PASS File Explorer opens the right-clicked current and inactive worktree roots, including after reload');
+        console.log(interactive
+          ? 'PASS File Explorer opens the right-clicked current and inactive worktree roots, including after reload'
+          : 'PASS File Explorer menu is available for both project tabs and reports a missing worktree');
       }
       await act('worktree-prune');
       await submit();
@@ -1395,11 +1432,13 @@ async function run() {
     }
 
     assert.deepEqual(exceptions, []);
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' && interactive) {
       execFileSync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', path.join(__dirname, 'window-close.ps1'),
         '-Executable', exe, '-TestDirectory', path.join(base, 'close-window'),
       ], {windowsHide: true, stdio: 'inherit', timeout: 120000});
+    } else if (process.platform === 'win32') {
+      console.log('SKIP actual Explorer windows and system tray interactions (requires --interactive)');
     }
     passed = true;
     console.log(

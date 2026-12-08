@@ -58,7 +58,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 npm run tauri build -- --no-bundle
 ```
 
-Windows 发布程序的端到端验收使用真实 WebView2 窗口、系统托盘、临时工作树和本地远端。在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`。
+在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`，可在独立的 Windows 桌面验收真实 WebView2、临时工作树和本地远端。系统托盘和实际资源管理器窗口由 `node tests/desktop.cjs Gitroom.exe --interactive` 在当前桌面验收。
 
 设置窗口的交互和样式分别在 `src/settings-view.js` 和 `src/settings.css` 中维护，目录树逻辑位于 `src/directory-tree.js`。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
 
