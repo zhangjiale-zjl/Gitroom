@@ -517,6 +517,73 @@ fn status_counts_local_lines_per_side_before_opening_diffs() {
 }
 
 #[test]
+fn status_counts_tracked_changes_on_literal_paths_in_both_sides() {
+    const STAGED_AND_WORKING: &str = "source/[tracked].txt";
+    const STAGED_DELETION: &str = "docs/deleted.txt";
+    const WORKING_CHANGE: &str = "docs/other.txt";
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    for file in [
+        STAGED_AND_WORKING,
+        STAGED_DELETION,
+        WORKING_CHANGE,
+        "source/t.txt",
+    ] {
+        fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+        fs::write(path.join(file), "original\n").unwrap();
+    }
+    git(path, &["add", "."]);
+    git(path, &["commit", "-m", "Original"]);
+
+    fs::write(path.join(STAGED_AND_WORKING), "staged\n").unwrap();
+    fs::remove_file(path.join(STAGED_DELETION)).unwrap();
+    git(
+        path,
+        &[
+            "--literal-pathspecs",
+            "add",
+            "-u",
+            "--",
+            STAGED_AND_WORKING,
+            STAGED_DELETION,
+        ],
+    );
+    fs::write(path.join(STAGED_AND_WORKING), "staged\nworking\n").unwrap();
+    fs::write(path.join(WORKING_CHANGE), "edited\n").unwrap();
+    fs::write(path.join("docs/untracked.txt"), "untracked\n").unwrap();
+
+    let workspace = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    let snapshot = serde_json::to_value(workspace.status().unwrap()).unwrap();
+    let changes = snapshot["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    let totals = |path, side| {
+        let file = changes.iter().find(|file| file["path"] == path).unwrap();
+        &file[side]
+    };
+    assert_eq!(
+        totals(STAGED_AND_WORKING, "indexTotals"),
+        &serde_json::json!([1, 1])
+    );
+    assert_eq!(
+        totals(STAGED_AND_WORKING, "workingTotals"),
+        &serde_json::json!([1, 0])
+    );
+    assert_eq!(
+        totals(STAGED_DELETION, "indexTotals"),
+        &serde_json::json!([0, 1])
+    );
+    assert_eq!(
+        totals(WORKING_CHANGE, "workingTotals"),
+        &serde_json::json!([1, 1])
+    );
+    assert_eq!(
+        totals("docs/untracked.txt", "workingTotals"),
+        &serde_json::json!([1, 0])
+    );
+}
+
+#[test]
 fn initial_log_is_available_while_the_worktree_index_is_busy() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

@@ -299,6 +299,10 @@ impl Reader {
                 "index",
                 changed.contains(Status::INDEX_RENAMED),
                 false,
+                statuses
+                    .iter()
+                    .filter(|entry| entry.status().intersects(staged))
+                    .map(|entry| entry.head_to_index()),
                 &mut staged_totals,
             );
         }
@@ -333,6 +337,10 @@ impl Reader {
                 "working",
                 working_renames,
                 include_untracked,
+                statuses
+                    .iter()
+                    .filter(|entry| entry.status().intersects(working | Status::WT_NEW))
+                    .map(|entry| entry.index_to_workdir()),
                 &mut unstaged_totals,
             );
         }
@@ -707,15 +715,37 @@ impl Reader {
         Ok(diff)
     }
 
-    fn collect_local_line_totals(
+    fn collect_local_line_totals<'status>(
         &self,
         side: &str,
         renames: bool,
         include_untracked: bool,
+        deltas: impl Iterator<Item = Option<DiffDelta<'status>>>,
         totals: &mut HashMap<Vec<u8>, LineTotals>,
     ) -> Result<()> {
         let mut options = diff_options(None);
         options.context_lines(0);
+        if !renames {
+            // Literal paths let libgit2 prune unrelated index and worktree entries.
+            let paths: Option<Vec<_>> = deltas
+                .map(|delta| {
+                    let delta = delta?;
+                    let old = delta.old_file().path_bytes()?;
+                    let new = delta.new_file().path_bytes()?;
+                    (old == new).then_some(old)
+                })
+                .collect();
+            if let Some(mut paths) = paths {
+                paths.retain(|path| !totals.contains_key(*path));
+                if paths.is_empty() {
+                    return Ok(());
+                }
+                options.disable_pathspec_match(true);
+                for path in paths {
+                    options.pathspec(path);
+                }
+            }
+        }
         let mut diff = self.local_diff(side, options, include_untracked)?;
         if renames {
             diff.find_similar(Some(
