@@ -3,7 +3,7 @@ import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
-import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections } from './directory-tree';
+import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
 const iconPaths = {
   logo:'<path d="M7 7v10m0-5h6a4 4 0 0 0 4-4V7"/><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="5" r="2"/>',
@@ -370,7 +370,7 @@ function branchTreeLayout() {
 
 function logPreferences(project=state.project) {
   if(!projectLogPreferences.has(project)) projectLogPreferences.set(project,{
-    searchHistory:[],groupFiles:false,collapsedDirectories:[]
+    searchHistory:[],groupCommitFiles:true,collapsedDirectories:[]
   });
   return projectLogPreferences.get(project);
 }
@@ -411,7 +411,7 @@ function loadProjects(saved) {
       if(logPrefs) {
         const strings=list=>Array.isArray(list)?list.filter(value=>typeof value==='string'):[];
         projectLogPreferences.set(id,{searchHistory:strings(logPrefs.searchHistory).slice(0,8),
-          groupFiles:logPrefs.groupFiles===true,collapsedDirectories:strings(logPrefs.collapsedDirectories)});
+          groupCommitFiles:logPrefs.groupCommitFiles!==false,collapsedDirectories:strings(logPrefs.collapsedDirectories)});
       }
       const branchLayout=saved.branchLayouts?.[id];
       if(branchLayout) projectBranchLayouts.set(id,{groupBranches:branchLayout.groupBranches!==false,
@@ -1220,8 +1220,7 @@ function fileRow(entry, selected=false, depth=0) {
   return `<button type="button" class="file-row ${selected?'selected':''}" data-action="file:${esc(side+':'+path)}"${depth?` style="--depth:${depth}"`:''}
     aria-pressed="${selected}" aria-label="${esc(path)}${entry.side?(entry.side==='index'?' · Staged':' · Unstaged'):''}" title="${esc(path)}">
     <span class="status-letter">${kind}</span><span class="file-name"><span class="basename ellipsis">${esc(path.slice(split))}</span>
-    ${depth?'':`<small class="ellipsis">${esc(path.slice(0,split))}</small>`}</span>${entry.totals===null?
-      '<span class="stats" title="Line counts unavailable">—</span>':counts(...lineTotals(entry))}</button>`;
+    ${depth?'':`<small class="ellipsis">${esc(path.slice(0,split))}</small>`}</span>${lineCountStats(fileLineTotals(entry))}</button>`;
 }
 
 function lineTotals(entry) {
@@ -1230,6 +1229,9 @@ function lineTotals(entry) {
   const lines=entry.hunks.flatMap(hunk=>hunk.lines);
   return [lines.filter(line=>line[2]==='+').length,lines.filter(line=>line[2]==='-').length];
 }
+
+const fileLineTotals=entry=>entry.totals===null?null:lineTotals(entry);
+const lineCountStats=totals=>totals===null?'<span class="stats" title="Line counts unavailable">—</span>':counts(...totals);
 
 const rowDate=row=>!row.stamp&&row.day===27?'Nov 27':row.date;
 
@@ -1414,17 +1416,21 @@ const fileDirectoryPaths=files=>directoryPaths(files,entry=>entry.item[1]);
 function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
   if(!groupFiles) return files.map(entry=>fileRow(entry,isSelected(entry))).join('');
   const collapsed=new Set(collapsedDirectories);
-  return renderDirectoryTree(directoryTree(files,entry=>entry.item[1]),(name,path,depth,children)=>{
+  const tree=directoryTree(files,entry=>entry.item[1]);
+  const totals=directoryLineTotals(tree,fileLineTotals);
+  return renderDirectoryTree(tree,(name,path,depth,children)=>{
     const expanded=!collapsed.has(path);
     return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(path)}"
       style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(path)}">
-      ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span></button>
+      ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span>${lineCountStats(totals.get(path))}</button>
       ${expanded?`<div role="group" aria-label="${esc(path)}">${children()}</div>`:''}`;
   },(entry,name,depth)=>fileRow(entry,isSelected(entry),depth));
 }
 
 function renderCommitFiles(files,selected) {
-  return renderFileList(files,entry=>entry.item[1]===selected,logPreferences(),'file-directory');
+  const {groupCommitFiles,collapsedDirectories}=logPreferences();
+  return renderFileList(files,entry=>entry.item[1]===selected,
+    {groupFiles:groupCommitFiles,collapsedDirectories},'file-directory');
 }
 
 function renderInspector() {
@@ -1450,12 +1456,12 @@ function renderInspector() {
     <div class="identity"><span class="avatar" aria-hidden="true">${esc(row.author.split(' ').map(word=>word[0]).join(''))}</span><strong>${esc(row.author)}</strong><span class="spacer"></span>${esc(row.date)}</div>
     <div class="hash-line"><code>${row.hash}</code>${iconBtn('copy','copy','Copy commit hash')}
       ${parent?`<span class="spacer"></span><span>Parent</span><button type="button" data-action="commit:${parent.hash}" title="Go to parent"><code>${parent.hash}</code></button>`:''}</div>`;
-  const {groupFiles,collapsedDirectories}=logPreferences();
+  const {groupCommitFiles,collapsedDirectories}=logPreferences();
   inspector.innerHTML=`<section class="pane" aria-labelledby="commit-files-title">
       <div class="subhead directory-title"><strong id="commit-files-title">Changed files</strong>${loading?'':`<span class="badge">${files.length}</span>`}<span class="spacer"></span>${loading?'':counts(...totals)}
         <button type="button" class="icon-btn" title="Group by directory" aria-label="Group by directory"
-          aria-pressed="${groupFiles}" data-action="file-group">${icon('folder','sm')}</button>
-        ${directoryButtons('file-directories',groupFiles?directoryAvailability(fileDirectoryPaths(files),collapsedDirectories):{})}</div>
+          aria-pressed="${groupCommitFiles}" data-action="file-group">${icon('folder','sm')}</button>
+        ${directoryButtons('file-directories',groupCommitFiles?directoryAvailability(fileDirectoryPaths(files),collapsedDirectories):{})}</div>
       <div class="files commit-files" id="commit-files" aria-busy="${Boolean(loading)}">${loading?'<div class="empty" role="status">Loading changed files…</div>':renderCommitFiles(files,selected)}</div>
     </section>${paneSplitter('files')}
     <section class="pane commit-details-pane" aria-labelledby="commit-details-title">${title}<div class="commit-detail">${detail}</div></section>`;
@@ -2025,7 +2031,7 @@ function renderStorage() {
     <div class="button-group">${storageActions().map(([id,label])=>btn(id,'',label)).join('')}</div></header>
     <div class="storage-body">
       <div class="files storage-files" id="saved-files" aria-label="Saved files">${groupedPaths(files,file=>file.item[1],
-        file=>fileRow(file,file===selection))}</div>
+        file=>fileRow(file,file===selection),fileLineTotals)}</div>
       ${files.length?paneSplitter('files','Resize saved files'):''}
       <div class="diff" id="diff-dock" aria-label="Saved patch Diff"></div>
     </div>`:empty(glyph,stashes?'No stashes in this project':'No shelved changes');
@@ -2767,7 +2773,9 @@ function checkoutAndRebase(ref) {
   if(checkout(ref)) integrate('rebase',old,base);
 }
 
-const groupedPaths=(items,pathFor,leaf)=>directorySections(items,pathFor,leaf,esc,icon('folder','sm'),directoryButtons);
+const groupedPaths=(items,pathFor,leaf,totalsFor)=>directorySections(
+  items,pathFor,leaf,esc,icon('folder','sm'),directoryButtons,
+  totalsFor?{read:totalsFor,render:lineCountStats}:undefined);
 const comparisonFiles=(items,pathFor,details=()=> '')=>`<div class="comparison-list">
   ${groupedPaths(items,pathFor,(item,name)=>`<div class="comparison-entry"><code title="${esc(pathFor(item))}">${esc(name)}</code>${details(item)}</div>`)}
 </div>`;
@@ -2826,7 +2834,7 @@ async function compareSelectedBranches(showFiles) {
         ${groupedPaths(files.map((item,index)=>({item,index})),row=>row.item[1],({item:[kind,path,added,removed],index},name)=>
           `<button type="button" class="file-row" data-action="branch-compare-file:${index}" aria-pressed="false" title="${esc(path)}"
             aria-label="${esc(path)}"><span class="status-letter">${esc(kind)}</span><code class="ellipsis">${esc(name)}</code>
-            ${counts(added,removed)}</button>`)}</div>
+            ${counts(added,removed)}</button>`,({item:[,,added,removed]})=>[added,removed])}</div>
         <pre class="revision-preview" id="branch-comparison-patch" tabindex="0" aria-label="File diff"></pre></div>`;
       void showBranchComparisonFile(0);
       return;
@@ -4142,7 +4150,7 @@ function selectFile(side,path,scroll=false) {
   if(diffWindowCollapsed()) setFloatingDiffCollapsed(false);
   const entry=selectedEntry();
   const prefs=state.tab==='log'?logPreferences():null;
-  if(entry&&prefs?.groupFiles&&prefs.collapsedDirectories.some(directory=>path.startsWith(directory+'/'))) {
+  if(entry&&prefs?.groupCommitFiles&&prefs.collapsedDirectories.some(directory=>path.startsWith(directory+'/'))) {
     prefs.collapsedDirectories=prefs.collapsedDirectories.filter(directory=>!path.startsWith(directory+'/'));
     saveProjects();renderInspector();
   }
@@ -4442,7 +4450,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'file-group':case 'file-directory':case 'file-directories': {
       const prefs=logPreferences();
-      if(key==='file-group') prefs.groupFiles=!prefs.groupFiles;
+      if(key==='file-group') prefs.groupCommitFiles=!prefs.groupCommitFiles;
       else if(key==='file-directories') {
         prefs.collapsedDirectories=setClosedDirectories(prefs.collapsedDirectories,fileDirectoryPaths(diffEntries()),value==='expand');
       }

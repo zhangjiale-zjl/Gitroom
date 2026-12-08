@@ -323,7 +323,7 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .subhead {flex: none; min-height: 34px; padding: 0 10px; color: var(--muted); font-size: 11px; font-weight: 650}
 .selected-revisions {display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; color: var(--muted)}
 .selected-revisions code {margin-right: 6px}
-.files .file-directory {padding-left: calc(6px + 11px * var(--depth))}
+.files .file-directory {padding: 0 6px 0 calc(6px + 11px * var(--depth))}
 .files .file-row {padding-left: calc(6px + 11px * var(--depth, 0))}
 .files {padding: 0 7px 6px}
 .commit-files {height: var(--panel-files,auto); min-height: min(46px,20cqh); overflow: auto}
@@ -331,7 +331,7 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .file-name {display: flex; align-items: baseline; gap: 5px; min-width: 0; font: 11px var(--mono)}
 .file-name .basename {flex: 0 0 auto; max-width: 100%}
 .file-name small {font: inherit; color: var(--quiet)}
-.file-row .stats {margin-left: auto; font-size: 10px}
+:is(.file-row,.file-directory,.file-directory-summary) > .stats {margin-inline-start: auto; flex: none; font-size: 10px}
 .status-letter {display: grid; place-items: center; width: 17px; height: 17px; flex: none; color: var(--muted); font: 11px var(--mono)}
 .commit-form {display: grid; gap: 10px; padding: 8px 11px 12px}
 .commit-form label, .dialog-label {font-size: 12px; color: var(--muted)}
@@ -405,6 +405,11 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .popover:has(> .directory-buttons), .storage-files:has(.directory-buttons) {scroll-padding-top: 26px}
 .path-details > summary {cursor: pointer; padding: 3px 4px; overflow-wrap: anywhere}
 .path-details > summary > svg {display: inline-block; vertical-align: middle; margin: 0 5px 2px 2px}
+.path-details > .file-directory-summary {display: flex; align-items: center; gap: 6px; padding-inline-end: 6px; list-style: none}
+.file-directory-summary::-webkit-details-marker {display: none}
+.file-directory-summary::before {content: ''; width: 5px; height: 5px; flex: none; margin-inline: 2px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(-45deg)}
+.path-details[open] > .file-directory-summary::before {transform: rotate(45deg)}
+.path-details > .file-directory-summary > svg {margin: 0}
 .path-children {margin-inline-start: 14px; min-width: 0}
 .path-label {padding: 3px 4px; overflow-wrap: anywhere}
 .storage-files .path-children small {display: none}

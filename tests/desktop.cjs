@@ -458,17 +458,32 @@ async function run() {
         [a + added, d + deleted], [0, 0]);
       assert.deepEqual(actual.total, total);
     }
+    async function assertDirectoryStats(selector, expected) {
+      const stats = selector + ' > .stats > span';
+      await until(async () => {
+        const actual = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(stats)}),
+          node => Number(node.textContent.slice(1)))`);
+        return JSON.stringify(actual) === JSON.stringify(expected);
+      }, selector + ' shows additions and deletions ' + expected.join('/'));
+    }
+    const docsDirectory = '#commit-files [data-action="file-directory:docs"]';
+    const groupCommitFiles = actionSelector('file-group');
+    const assertGrouping = enabled => until(
+      () => evaluate(`document.querySelector(${JSON.stringify(groupCommitFiles)})?.getAttribute('aria-pressed') === '${enabled}'`),
+      'Changed files grouping button state: ' + enabled,
+    );
     const stats = {
       'docs/notes.txt': [2, 1], 'engine file.txt': [44, 0], 'gone.txt': [0, 2],
       'image.bin': [0, 0], 'renamed.txt': [0, 0],
     };
     await assertChangedFiles(stats);
-    await click('[data-action="file-group"]');
-    await assertChangedFiles(stats);
+    await assertGrouping(true);
+    await assertDirectoryStats(docsDirectory, stats['docs/notes.txt']);
     await click('[data-action="file:commit:engine file.txt"]');
     await waitText('.diff-file-button', 'engine file.txt');
     await click(actionSelector('file-directories:collapse'));
     assert.equal(await evaluate('!!document.querySelector(\'[data-action="file:commit:docs/notes.txt"]\')'), false);
+    await assertDirectoryStats(docsDirectory + '[aria-expanded="false"]', stats['docs/notes.txt']);
     await waitText('.diff-file-button', 'engine file.txt');
     await click(actionSelector('file-directories:expand'));
     await assertChangedFiles(stats);
@@ -485,12 +500,25 @@ async function run() {
     await waitText('.commit-detail h1', '2 commits selected');
     await assertChangedFiles({...stats, 'docs/notes.txt': [4, 1], 'docs/deep/unchanged.txt': [1, 0],
       'gone.txt': [2, 2], 'before.txt': [1, 0]});
-    console.log('PASS per-file and total line counts before opening diffs, grouped files and multi-commit selection');
+    await assertDirectoryStats(docsDirectory, [5, 1]);
+    await assertDirectoryStats('#commit-files [data-action="file-directory:docs/deep"]', [1, 0]);
+    console.log('PASS Log file and directory line counts before opening diffs, including collapsed directories and multi-commit selection');
 
-    await until(() => {
+    const groupingSaved = selected => until(() => {
       const saved = readPrefs();
-      return saved.logPreferences?.[saved.project]?.groupFiles === true;
-    }, 'file grouping saved before changing the test profile');
+      return saved.logPreferences?.[saved.project]?.groupCommitFiles === selected;
+    }, 'Changed files grouping saved: ' + selected);
+    await click(groupCommitFiles);
+    await groupingSaved(false);
+    await reload();
+    await waitText('#log-rows', 'Desktop fixture');
+    await click('[data-action="commit:' + statsHead + '"]');
+    await assertGrouping(false);
+    await assertChangedFiles(stats);
+    assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(docsDirectory)})`), false);
+    await click(groupCommitFiles);
+    await assertDirectoryStats(docsDirectory, stats['docs/notes.txt']);
+    await groupingSaved(true);
     const registered = readPrefs();
     const current = registered.project;
     assert.deepEqual(registered.open, [current]);
@@ -504,12 +532,18 @@ async function run() {
     await waitText('#log-rows', 'Desktop fixture');
 
     const layouts = {showOnlyFavorites: true, favoriteBranches: ['local:main']};
+    const {searchHistory,collapsedDirectories}=registered.logPreferences[current];
     writePrefs({...registered, project:'fjord', open:['orbit',current,'custom-3'],
       age:['fjord',current], pin:['relay',current], custom:legacy.custom,
+      logPreferences:{[current]:{searchHistory,groupFiles:false,collapsedDirectories}},
       branchLayouts:{orbit: {}, [current]: layouts},
     });
     await reload();
     await waitText('#log-rows', 'Desktop fixture');
+    await click('[data-action="commit:' + statsHead + '"]');
+    await assertGrouping(true);
+    await assertDirectoryStats(docsDirectory, stats['docs/notes.txt']);
+    console.log('PASS Changed files groups by default, retains explicit flat layout and loads existing project preferences');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".project-tab"), tab=>tab.dataset.tabId)'), [current]);
     await click('#project-add');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#project-options .project-option"), item=>item.dataset.action)'), ['project:'+current]);
@@ -626,32 +660,42 @@ async function run() {
     await phaseTwo();
     const generated = path.join(repo,'generated');
     fs.mkdirSync(generated);
-    const source = Array.from({length:16}, (_, index) => 'generated line ' + (index + 1)).join('\n') + '\n';
-    for (let index = 0; index < 1335; index++) {
+    const generatedFileCount = 1335, generatedLines = 16;
+    const source = Array.from({length:generatedLines}, (_, index) => 'generated line ' + (index + 1)).join('\n') + '\n';
+    for (let index = 0; index < generatedFileCount; index++) {
       fs.writeFileSync(path.join(generated, `build-${String(index).padStart(4,'0')}.cmake`), source);
     }
-    const started = performance.now();
-    await click('[data-action="tab:changes"]');
-    await until(() => evaluate(`(() => {
-      const files = [...document.querySelectorAll('[data-action^="file:working:generated/"]')];
-      return files.length === 1335 && files.every(row => row.querySelector('.stats .plus')?.textContent === '+16' &&
-        row.querySelector('.stats .minus')?.textContent === '−0');
-    })()`), '1335 untracked rows have complete line counts');
-    console.log(`PASS 1335 untracked files show +16/−0 without selecting each file (${Math.round(performance.now() - started)} ms)`);
     const nested = 'generated/nested/shared.txt';
     fs.mkdirSync(path.join(generated,'nested'));
     fs.writeFileSync(path.join(repo,nested),'staged line\n');
     git(repo,'add','--',nested);
     fs.appendFileSync(path.join(repo,nested),'unstaged line\n');
+    await reload();
+    await waitText('#log-rows', 'Desktop fixture');
+    const started = performance.now();
+    await click('[data-action="tab:changes"]');
+    await until(() => evaluate(`(() => {
+      const files = [...document.querySelectorAll('[data-action^="file:working:generated/build-"]')];
+      return files.length === ${generatedFileCount} && files.every(row => row.querySelector('.stats .plus')?.textContent === '+${generatedLines}' &&
+        row.querySelector('.stats .minus')?.textContent === '−0');
+    })()`), '1335 untracked rows have complete line counts');
+    console.log(`PASS ${generatedFileCount} untracked files show +${generatedLines}/−0 without selecting each file (${Math.round(performance.now() - started)} ms)`);
     const changeAction = (kind, value) => '[data-action=' + JSON.stringify(kind + ':' + value) + ']';
     const directory = (side, name) => changeAction('change-directory',side + ':' + name);
     const expanded = (side, name, open) => directory(side,name) + '[aria-expanded="' + open + '"]';
     const groupChanges = '[data-action="change-group"]';
     await checkLocalLines('index',nested,[1,0]);
     await checkLocalLines('working',nested,[1,0]);
+    const nestedTotals = [1, 0];
+    const generatedTotals = [generatedFileCount * generatedLines + nestedTotals[0], 0];
+    await assertDirectoryStats(directory('index','generated'), nestedTotals);
+    await assertDirectoryStats(directory('working','generated'), generatedTotals);
+    await assertDirectoryStats(directory('working','generated/nested'), nestedTotals);
     await click(actionSelector('change-directories:collapse'));
     await waitText(expanded('index','generated',false),'generated');
     await waitText(expanded('working','generated',false),'generated');
+    await assertDirectoryStats(expanded('index','generated',false), nestedTotals);
+    await assertDirectoryStats(expanded('working','generated',false), generatedTotals);
     assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(directory('working','generated/nested'))}).length`),0);
     await until(() => {
       const collapsed = readPrefs().changesLayouts?.[current]?.collapsed;
@@ -852,6 +896,7 @@ async function run() {
       await click('#dialog [data-action=close-dialog]');
       await branchMenu(batch[1]);
       await click(menuAction('branch-compare-files'));
+      await assertDirectoryStats('#branch-comparison summary[title="docs"]', [2, 1]);
       await click('#branch-comparison [title="docs/notes.txt"]');
       await waitText('#branch-comparison-patch', '+second note');
       await click('#dialog [data-action=close-dialog]');
@@ -943,12 +988,14 @@ async function run() {
       const close = () => act('close-dialog');
       const write = (file, value) => fs.writeFileSync(path.join(repo, file), value);
 
-      const stashText = Array.from({ length: 550 }, (_, i) => 'stashed note ' + (i + 1)).join('\n') + '\n';
+      const stashedLines = 550;
+      const stashText = Array.from({ length: stashedLines }, (_, i) => 'stashed note ' + (i + 1)).join('\n') + '\n';
+      const stashTotals = [stashedLines, fs.readFileSync(path.join(repo, 'docs/notes.txt'), 'utf8').trimEnd().split('\n').length];
       write('docs/notes.txt', stashText);
       git(repo, 'stash', 'push', '-m', 'Directory stash', '--', 'docs/notes.txt');
       await act('tab:stash');
-      const stashFolder = '.storage-files summary[title="docs"]';
-      await exists(stashFolder);
+      const stashFolder = 'summary[title="docs"]';
+      await assertDirectoryStats('.storage-files ' + stashFolder, stashTotals);
       const savedSplit = '.storage-body [data-pane-drag="files"]';
       await exists(savedSplit);
       await until(() => evaluate('!!document.querySelector("#diff-dock .diff-virtual-lines[data-range]")'), 'large stash Diff loaded');
@@ -984,6 +1031,7 @@ async function run() {
       assert.ok((await measureStash()).max > keyboardHeight);
       await act('details-directories:collapse');
       assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), false);
+      await assertDirectoryStats('.storage-files .path-details:not([open]) > ' + stashFolder, stashTotals);
       await click('#diff-dock [data-action="diff-files"]');
       await click('#popover [title="docs/notes.txt"]');
       assert.equal(await evaluate('document.querySelector(".storage-files .path-details").open'), true);

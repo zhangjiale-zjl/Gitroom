@@ -37,10 +37,33 @@ export function renderDirectoryTree(node, folder, leaf, depth = 0) {
     node.items.map(({item,name}) => leaf(item,name,depth)).join('');
 }
 
-export function directorySections(items, pathFor, leaf, escape, folderIcon, controls) {
+export function directoryLineTotals(tree, totalsFor) {
+  const totals = new Map();
+  function collect(node) {
+    let added = 0, removed = 0, complete = true;
+    function include(lines) {
+      if (lines === null) {
+        complete = false;
+        return;
+      }
+      added += lines[0];
+      removed += lines[1];
+    }
+    for (const {item} of node.items) include(totalsFor(item));
+    for (const folder of node.folders.values()) include(collect(folder));
+    const lines = complete ? [added, removed] : null;
+    totals.set(node.path, lines);
+    return lines;
+  }
+  for (const folder of tree.folders.values()) collect(folder);
+  return totals;
+}
+
+export function directorySections(items, pathFor, leaf, escape, folderIcon, controls, stats) {
   const tree = directoryTree(items, pathFor);
+  const totals = stats ? directoryLineTotals(tree, stats.read) : null;
   const content = renderDirectoryTree(tree, (name, path, depth, children) =>
-    `<details class="path-details" open><summary title="${escape(path)}">${folderIcon}<span class="ellipsis">${escape(name)}</span></summary>
+    `<details class="path-details" open><summary${totals ? ' class="file-directory-summary"' : ''} title="${escape(path)}">${folderIcon}<span class="ellipsis">${escape(name)}</span>${totals ? stats.render(totals.get(path)) : ''}</summary>
       <div class="path-children">${children()}</div></details>`, leaf);
   return tree.folders.size
     ? `<div class="directory-sections">${controls('details-directories',{collapse:true})}${content}</div>`
