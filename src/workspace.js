@@ -223,7 +223,8 @@ const repo = () => p().repo;
 const detached = () => repo().detached !== null;
 const branchName = () => {
   if(p().native) {
-    const {branch,head}=p().native.snapshot;
+    const {branch,head,version}=p().native.snapshot;
+    if(!version) return 'Loading repository…';
     return branch||(head?'detached '+head.slice(0,8):'No commits');
   }
   return detached()?'detached '+rowsFor(p())[repo().detached].hash:repo().branch;
@@ -533,6 +534,7 @@ function renderChrome() {
   const focus=document.activeElement;
   const regions=['project-tabs','top-actions','tabs','view-tools','status'].map($);
   const region=regions.find(el=>el.contains(focus));
+  const statusReady=!p().native||p().native.statusReady;
   const {ahead,behind}=tracking();
   const delta=(n,cls,sign)=>n?`<span class="${cls}">${sign}${n}</span>`:'';
   $('brand-icon').innerHTML=icon('logo','sm');
@@ -550,13 +552,13 @@ function renderChrome() {
     </div>`;
   }).join('');
   const consoleButton=(status=false)=>`<button type="button" class="${status?'':'btn console-toggle '+(state.consoleOpen?'active':'')}" data-action="console-toggle" ${toggleAttrs('Console (Ctrl+~)',state.consoleOpen,'console-drawer')}>${icon('console','sm')}<span class="label">Console</span>${status?'':'<kbd>Ctrl+~</kbd>'}</button>`;
-  $('top-actions').innerHTML=`<button type="button" class="btn branch-quick" data-action="quick-branches" aria-haspopup="menu" aria-expanded="false" aria-controls="popover" title="${esc(branchName())} · Ahead ${ahead} · Behind ${behind}">
+  $('top-actions').innerHTML=`<button type="button" class="btn branch-quick" data-action="quick-branches" aria-haspopup="menu" aria-expanded="false" aria-controls="popover" title="${esc(branchName())}${statusReady?` · Ahead ${ahead} · Behind ${behind}`:''}">
     ${icon('branch','sm')}<span class="label">${esc(branchName())}</span>${delta(ahead,'ahead','↑')}${delta(behind,'behind','↓')}${icon('chevron','xs')}</button>
     <div class="sync-actions" aria-label="Remote synchronization">
       ${btn('fetch','refresh','Fetch')}${btn('pull','down','Pull','',delta(behind,'behind','↓'))}${btn('push','up','Push','',delta(ahead,'ahead','↑'))}
     </div>`;
   $('tabs').innerHTML=tabs.map(([id,label,glyph])=>`<button type="button" class="tab" role="tab" id="tab-${id}" tabindex="${state.tab===id?0:-1}"
-    aria-controls="workspace" aria-selected="${state.tab===id}" data-action="tab:${id}">${icon(glyph,'sm')}${label}${id==='changes'?`<span class="badge">${repo().changes.length}</span>`:''}</button>`).join('');
+    aria-controls="workspace" aria-selected="${state.tab===id}" data-action="tab:${id}">${icon(glyph,'sm')}${label}${id==='changes'&&statusReady?`<span class="badge">${repo().changes.length}</span>`:''}</button>`).join('');
   $('workspace').setAttribute('aria-labelledby','project-'+state.project+' tab-'+state.tab);
   $('view-tools').innerHTML=disclosure('panel-left','panelLeft','Toggle left panel',leftVisible(),'left-panel')+
     (masterView()?'':disclosure('panel-right','panelRight','Toggle right panel',rightVisible(),'right-panel'))+consoleButton();
@@ -2055,6 +2057,15 @@ function renderWorktrees() {
 function renderWorkspace(focusAction='') {
   finishLogColumnDrag(false);
   if(!paneDrag?.isWindow) finishPaneDrag(false);
+  const workspace=$('workspace'), model=p().native;
+  const loading=model&&(!model.snapshot.version||(state.tab!=='log'&&!model.statusReady));
+  workspace.setAttribute('aria-busy',Boolean(loading&&!model.loadError));
+  if(loading) {
+    const message=model.loadError||(model.snapshot.version?'Loading repository status…':'Loading repository…');
+    workspace.className='workspace';
+    workspace.innerHTML=`<div class="empty" role="${model.loadError?'alert':'status'}">${icon('git')}<strong>${esc(message)}</strong></div>`;
+    return;
+  }
   const focused=document.activeElement;
   const restore=focusAction||($('workspace').contains(focused)||$('diff-window').contains(focused)?focused.dataset.action:'');
   if(state.tab==='log') renderLog();
@@ -5007,7 +5018,7 @@ function nativeProject(descriptor) {
   const model = {
     snapshot: {version:0,head:null,branch:null,unborn:true,branches:[],remotes:[],tags:{},changes:[],stash:[],worktrees:[]},
     rows: [], files: new Map(), diffs: new Map(), pending: new Map(), paths:new Map(), nextOffset:0,
-    more: false, fetching: false, sequence: 0, running: false, authorRequest:0,
+    more: false, fetching: false, sequence: 0, running: false, authorRequest:0, statusReady:false, loadError:'',
   };
   return {...descriptor, icon:'git', native:model, repo:buildRepository(model.snapshot,model.rows,model.files,model.diffs)};
 }
@@ -5057,38 +5068,65 @@ function refreshNative(project) {
 async function refreshNativeSnapshot(project,request) {
   const model=project.native;
   try {
-    const [snapshot,extra]=await Promise.all([native.status(project.id),workspaceTool(project.id,{op:'overview'})]);
-    if(request!==model.sequence) return;
-    if(snapshot.version!==model.snapshot.version) {
-      for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')) model.diffs.delete(key);
-    }
-    const refreshLog=model.snapshot.version===0||snapshot.head!==model.snapshot.head||
-      JSON.stringify([snapshot.branches,snapshot.remotes,snapshot.tags])!==JSON.stringify([model.snapshot.branches,model.snapshot.remotes,model.snapshot.tags]);
-    if(refreshLog) {
-      const limit=Math.min(Math.max(model.nextOffset,nativePageSize),300);
-      const page=await native.log(project.id,snapshot.version,0,limit);
+    if(!model.snapshot.version) {
+      const [snapshot,page]=await native.initialLog(project.id,nativePageSize);
+      showNativeSnapshot(project,snapshot,page);
       if(request!==model.sequence) return;
-      model.rows=page.rows;
-      model.nextOffset=page.nextOffset;
-      model.more=page.more;
     }
-    model.snapshot=snapshot;
+    const [snapshot,extra]=await Promise.all([native.status(project.id),workspaceTool(project.id,{op:'overview'})]);
+    let page;
+    if(nativeLogRefs(snapshot)!==nativeLogRefs(model.snapshot)) {
+      if(request!==model.sequence) return;
+      const limit=Math.min(Math.max(model.nextOffset,nativePageSize),300);
+      page=await native.log(project.id,snapshot.version,0,limit);
+      if(request!==model.sequence) return;
+    }
     model.advanced=extra;
-    rebuildNative(project);
-    if(state.project===project.id) {
-      rememberLogScroll();
-      renderChrome();
-      renderWorkspace();
-    } else renderChrome();
+    model.statusReady=true;
+    showNativeSnapshot(project,snapshot,page);
   } catch(error) {
     if(request===model.sequence&&project.id===state.project&&!model.running) {
       const message=String(error);
       if(message.includes('repository changed')||message.includes('index is busy')) {
         await new Promise(resolve=>setTimeout(resolve,280));
         if(project.id===state.project&&request===model.sequence) model.sequence++;
-      } else toast(message);
+      } else reportNativeLoadError(project,message);
     }
   }
+}
+
+function nativeLogRefs(snapshot) {
+  const branches=snapshot.branches.map(({name,oid})=>[name,oid]);
+  const remotes=snapshot.remotes.map(({name,branches})=>[name,branches]);
+  return JSON.stringify([snapshot.head,branches,remotes,snapshot.tags]);
+}
+
+function showNativeSnapshot(project,snapshot,page) {
+  const model=project.native;
+  if(snapshot.version!==model.snapshot.version) {
+    for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')) model.diffs.delete(key);
+  }
+  if(page) {
+    model.rows=page.rows;
+    model.nextOffset=page.nextOffset;
+    model.more=page.more;
+  }
+  model.snapshot=snapshot;
+  model.loadError='';
+  rebuildNative(project);
+  if(state.project===project.id) {
+    rememberLogScroll();
+    renderChrome();
+    renderWorkspace();
+  } else renderChrome();
+}
+
+function reportNativeLoadError(project,message) {
+  if(!project.native.statusReady) {
+    project.native.loadError=message;
+    renderWorkspace();
+  }
+  toast(message);
 }
 
 async function loadNativePage() {
@@ -5310,7 +5348,7 @@ async function registerNative(project) {
     void refreshGitAuthor(project);
     await refreshNative(project);
   } catch(error) {
-    if(p()===project) toast(String(error));
+    if(p()===project) reportNativeLoadError(project,String(error));
   }
 }
 

@@ -4,7 +4,7 @@
 
 ## 打开仓库
 
-双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
+双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目打开后先显示分支和提交日志，后台读取工作区改动、增删行数及其他仓库状态。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
 
 右键顶部任一项目标签，选择 **Open in File Explorer**，即可在 Windows 文件资源管理器中打开该标签对应的工作树根目录。
 

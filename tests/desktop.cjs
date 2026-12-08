@@ -510,8 +510,17 @@ async function run() {
     }, 'Changed files grouping saved: ' + selected);
     await click(groupCommitFiles);
     await groupingSaved(false);
+    const indexLock = path.join(repo,'.git','index.lock');
+    fs.writeFileSync(indexLock,'');
     await reload();
     await waitText('#log-rows', 'Desktop fixture');
+    assert.equal(await evaluate('!!document.querySelector("#tab-changes .badge")'), false);
+    await click('[data-action="tab:changes"]');
+    await waitText('#workspace[aria-busy="true"]', 'Loading repository status');
+    fs.unlinkSync(indexLock);
+    await waitText('#tab-changes .badge', '1');
+    await click('[data-action="tab:log"]');
+    console.log('PASS restored project shows Log before its working-tree status is available');
     await click('[data-action="commit:' + statsHead + '"]');
     await assertGrouping(false);
     await assertChangedFiles(stats);

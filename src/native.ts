@@ -68,6 +68,8 @@ export const native = {
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
+  initialLog: (id: string, limit: number) =>
+    invoke<[Snapshot, Page]>('repository_initial_log', { id, limit }),
   author: (id: string) => invoke<GitAuthor | null>('repository_author', { id }),
   log: (id: string, version: number, offset: number, limit: number) =>
     invoke<Page>('repository_log', { id, version, offset, limit }),

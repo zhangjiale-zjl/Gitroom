@@ -186,7 +186,10 @@ impl Reader {
         }
     }
 
-    fn references(&self) -> Result<(Vec<Branch>, Vec<Remote>, BTreeMap<String, String>)> {
+    fn references(
+        &self,
+        include_tracking_counts: bool,
+    ) -> Result<(Vec<Branch>, Vec<Remote>, BTreeMap<String, String>)> {
         let mut branches = Vec::new();
         let mut remotes: BTreeMap<String, Remote> = self
             .git
@@ -238,11 +241,15 @@ impl Reader {
                         .and_then(|name| name.strip_prefix("refs/heads/"))
                         .map(str::to_owned)
                 });
-                let (ahead, behind) = upstream_ref
-                    .as_deref()
-                    .and_then(|name| self.git.refname_to_id(name).ok())
-                    .and_then(|other| self.git.graph_ahead_behind(object.id(), other).ok())
-                    .unwrap_or_default();
+                let (ahead, behind) = if include_tracking_counts {
+                    upstream_ref
+                        .as_deref()
+                        .and_then(|name| self.git.refname_to_id(name).ok())
+                        .and_then(|other| self.git.graph_ahead_behind(object.id(), other).ok())
+                        .unwrap_or_default()
+                } else {
+                    (0, 0)
+                };
                 branches.push(Branch {
                     name: short.into(),
                     oid,
@@ -348,14 +355,34 @@ impl Reader {
         Ok(entries)
     }
 
-    pub fn status(&mut self, version: u64) -> Result<StatusSnapshot> {
+    pub fn history_status(
+        &self,
+        version: u64,
+        include_tracking_counts: bool,
+    ) -> Result<StatusSnapshot> {
         let (head, branch, unborn) = self.read_head();
+        let (branches, remotes, tags) = self.references(include_tracking_counts)?;
+        Ok(StatusSnapshot {
+            version,
+            head,
+            branch,
+            unborn,
+            branches,
+            remotes,
+            tags,
+            changes: Vec::new(),
+            stash: Vec::new(),
+            worktrees: Vec::new(),
+        })
+    }
+
+    pub fn status(&mut self, version: u64) -> Result<StatusSnapshot> {
         self.git
             .index()
             .and_then(|mut index| index.read(true))
             .map_err(error)?;
-        let (branches, remotes, tags) = self.references()?;
-        let changes = self.changes()?;
+        let mut snapshot = self.history_status(version, true)?;
+        snapshot.changes = self.changes()?;
         let mut stash = Vec::new();
         self.git
             .stash_foreach(|index, name, oid| {
@@ -422,18 +449,9 @@ impl Reader {
                 }
             }
         }
-        Ok(StatusSnapshot {
-            version,
-            head,
-            branch,
-            unborn,
-            branches,
-            remotes,
-            tags,
-            changes,
-            stash,
-            worktrees,
-        })
+        snapshot.stash = stash;
+        snapshot.worktrees = worktrees;
+        Ok(snapshot)
     }
 
     pub fn log(&self, offset: usize, limit: usize) -> Result<LogPage> {

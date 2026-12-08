@@ -206,6 +206,15 @@ async fn repository_status(app: AppHandle, id: String) -> Result<StatusSnapshot>
 }
 
 #[tauri::command]
+async fn repository_initial_log(
+    app: AppHandle,
+    id: String,
+    limit: usize,
+) -> Result<(StatusSnapshot, LogPage)> {
+    blocking(move || app.state::<Desktop>().repos.get(&id)?.initial_log(limit)).await
+}
+
+#[tauri::command]
 async fn repository_author(app: AppHandle, id: String) -> Result<Option<GitAuthor>> {
     blocking(move || {
         let repo = app.state::<Desktop>().repos.get(&id)?;
@@ -407,6 +416,7 @@ pub fn run() {
             open_repository,
             open_repository_folder,
             repository_status,
+            repository_initial_log,
             repository_author,
             repository_log,
             revision_files,

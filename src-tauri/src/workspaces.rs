@@ -54,6 +54,14 @@ impl Workspace {
         self.read(version, |reader| reader.log(offset, limit))
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub fn initial_log(&self, limit: usize) -> Result<(StatusSnapshot, LogPage)> {
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        let reader = self.reader.lock().map_err(|err| err.to_string())?;
+        let snapshot = reader.history_status(self.version(), false)?;
+        Ok((snapshot, reader.log(0, limit)?))
+    }
+
     #[cfg(feature = "desktop")]
     pub fn tracked_paths(&self) -> Result<Vec<String>> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;

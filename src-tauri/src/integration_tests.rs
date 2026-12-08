@@ -485,6 +485,39 @@ fn status_counts_local_lines_per_side_before_opening_diffs() {
 }
 
 #[test]
+fn initial_log_is_available_while_the_worktree_index_is_busy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    git(path, &["commit", "--allow-empty", "-m", "Base"]);
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let workspace = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    fs::write(path.join("local.txt"), "a local change\n").unwrap();
+
+    let lock = path.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let (snapshot, page) = workspace.initial_log(1).unwrap();
+    assert_eq!(snapshot.branch.as_deref(), Some("main"));
+    assert_eq!(snapshot.head.as_deref(), Some(head.trim()));
+    assert_eq!(snapshot.version, workspace.version());
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].oid, head.trim());
+    assert!(snapshot.changes.is_empty());
+    assert_eq!(
+        workspace.status().err().as_deref(),
+        Some("The Git index is busy.")
+    );
+
+    fs::remove_file(lock).unwrap();
+    let status = serde_json::to_value(workspace.status().unwrap()).unwrap();
+    assert_eq!(status["changes"][0]["path"], "local.txt");
+    assert_eq!(
+        status["changes"][0]["workingTotals"],
+        serde_json::json!([1, 0])
+    );
+}
+
+#[test]
 fn native_workflow_reads_empty_repository_and_untracked_files() {
     let root = tempfile::tempdir().unwrap();
     initialize(root.path());
