@@ -1435,8 +1435,10 @@ async function run() {
       diagnostics = () => evaluate(`JSON.stringify({
         dock: document.querySelector('#diff-dock')?.innerText,
         floating: document.querySelector('#diff-window-content')?.innerText,
-        files: document.querySelector('#commit-files')?.innerText,
-        requests: window.imagePreviewQA?.requests
+        files: (document.querySelector('#commit-files') || document.querySelector('#saved-files') || document.querySelector('#left-panel'))?.innerText,
+        requests: window.imagePreviewQA?.requests,
+        localRequests: window.imagePreviewQA?.localRequests,
+        stashRequests: window.imagePreviewQA?.stashRequests
       })`);
       const imageRepo = path.join(base, 'image-preview');
       fs.mkdirSync(imageRepo);
@@ -1482,12 +1484,16 @@ async function run() {
 
       // Hold an IPC response when testing rapid selection without changing the native command.
       await evaluate(`(() => {
-        window.imagePreviewQA = { fetch: window.fetch, requests: [], hold: false };
+        window.imagePreviewQA = { fetch: window.fetch, requests: [], localRequests: [], stashRequests: [], hold: false };
         window.fetch = (input, options) => {
           const qa = window.imagePreviewQA;
           const result = qa.fetch.call(window, input, options);
-          if (!String(input).endsWith('/revision_image_preview')) return result;
-          qa.requests.push(JSON.parse(options.body).path);
+          const command = String(input).split('/').at(-1);
+          if (command !== 'revision_image_preview' && command !== 'local_image_preview') return result;
+          const request = JSON.parse(options.body);
+          if (command === 'local_image_preview') qa.localRequests.push(request);
+          else if (request.stash) qa.stashRequests.push(request);
+          else qa.requests.push(request.path);
           if (!qa.hold) return result;
           qa.hold = false;
           return new Promise(resolve => { qa.release = () => resolve(result); });
@@ -1593,8 +1599,110 @@ async function run() {
       await waitText(`${dock} .diff-columns`, 'after text');
       assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
       assert.equal((await requestList()).includes('text.png'), false);
-      await evaluate('window.fetch = window.imagePreviewQA.fetch; delete window.imagePreviewQA');
       console.log('PASS PNG pixels, JPEG addition, WebP transparency and deletion, rename, bounds, stale requests, and text Diff');
+
+      const changedImage = 'a-changed.PNG';
+      const untrackedImage = 'fresh.jpeg';
+      const removedImage = 'rename-to.png';
+      const workingSize = [5, 4];
+      const refreshedSize = [6, 5];
+      const workingImage = await raster('image/png', ...workingSize, '#24c36b');
+      const refreshedImage = await raster('image/png', ...refreshedSize, '#19b8cf');
+      const localFile = (side, name) => '#left-panel ' + actionSelector(`file:${side}:${name}`);
+      const savedFile = name => '#saved-files ' + actionSelector('file:commit:' + name);
+      const localRequests = () => evaluate('window.imagePreviewQA.localRequests');
+      const stashRequests = () => evaluate('window.imagePreviewQA.stashRequests');
+      const fileExists = selector => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+      const versionLabel = (label, text) => waitText(pane(dock, label) + ' .image-caption code', text);
+
+      put(changedImage, oldImage);
+      git(imageRepo, 'add', '--', changedImage);
+      put(changedImage, workingImage);
+      put(untrackedImage, jpeg);
+      fs.unlinkSync(path.join(imageRepo, removedImage));
+      put('text.png', 'beginning\nlocal text diff\n');
+      await click(actionSelector('tab:changes'));
+      await until(() => fileExists(localFile('index', changedImage)), 'image in Staged');
+      await until(() => fileExists(localFile('working', changedImage)), 'same image in Unstaged');
+      await waitText(`${dock} .image-columns`, 'Preview image');
+      assert.deepEqual(await localRequests(), []);
+
+      await click(`${dock} ${actionSelector('image-preview')}`);
+      await versionLabel('Before', 'HEAD');
+      await versionLabel('After', 'Index');
+      await size(dock, 'Before', 4, 2);
+      await size(dock, 'After', 2, 3);
+      assert.deepEqual(await pixel(dock, 'After'), [240, 35, 20, 255]);
+      await click(localFile('working', changedImage));
+      await versionLabel('Before', 'Index');
+      await versionLabel('After', 'Working tree');
+      await size(dock, 'Before', 2, 3);
+      await size(dock, 'After', ...workingSize);
+      assert.deepEqual((await localRequests()).slice(-2).map(({side}) => side), ['index', 'working']);
+      const workingVersion = (await localRequests()).at(-1).version;
+      put(changedImage, refreshedImage);
+      await size(dock, 'After', ...refreshedSize);
+      assert.ok((await localRequests()).at(-1).version > workingVersion);
+      await click(`${dock} ${actionSelector('diff-window')}`);
+      await size(floating, 'After', ...refreshedSize);
+      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      await size(dock, 'After', ...refreshedSize);
+
+      await click(localFile('working', removedImage));
+      await size(dock, 'Before', 2, 3);
+      await waitText(pane(dock, 'After'), 'File does not exist');
+      await click(localFile('working', untrackedImage));
+      await size(dock, 'After', 3, 2);
+      await waitText(pane(dock, 'Before'), 'File does not exist');
+      await click(`${dock} ${actionSelector('stage-file')}`);
+      await until(() => fileExists(localFile('index', untrackedImage)), 'staged JPEG');
+      await versionLabel('After', 'Index');
+      await size(dock, 'After', 3, 2);
+      await click(`${dock} ${actionSelector('unstage-file')}`);
+      await until(() => fileExists(localFile('working', untrackedImage)), 'unstaged JPEG');
+      await versionLabel('After', 'Working tree');
+      await size(dock, 'After', 3, 2);
+      await click(`${dock} ${actionSelector('discard')}`);
+      await waitText('#dialog[open]', 'Discard changes');
+      await click('#dialog ' + actionSelector('close-dialog'));
+      await click(localFile('working', 'text.png'));
+      await waitText(`${dock} .diff-columns`, 'local text diff');
+      assert.equal((await localRequests()).some(({path}) => path === 'text.png'), false);
+      console.log('PASS Changes shows distinct HEAD, index, and live working tree images with file actions');
+
+      put('stash-note.txt', 'untracked text saved with images\n');
+      await click(actionSelector('tab:stash'));
+      await click(actionSelector('stash-new'));
+      await evaluate('document.querySelector("#operation-form [name=name]").value = "Image preview stash"');
+      await click('#dialog button[type=submit]');
+      await waitText('#left-panel', 'Image preview stash');
+      await until(() => fileExists(savedFile(untrackedImage)), 'untracked JPEG in stash');
+      await waitText(`${dock} .image-columns`, 'Preview image');
+      assert.deepEqual(await stashRequests(), []);
+      put(changedImage, oldImage);
+      await click(`${dock} ${actionSelector('image-preview')}`);
+      await versionLabel('Before', 'Base');
+      await versionLabel('After', 'Stash');
+      await size(dock, 'Before', 4, 2);
+      await size(dock, 'After', ...refreshedSize);
+      assert.deepEqual(await pixel(dock, 'After'), [25, 184, 207, 255]);
+      await click(savedFile(removedImage));
+      await size(dock, 'Before', 2, 3);
+      await waitText(pane(dock, 'After'), 'File does not exist');
+      await click(savedFile(untrackedImage));
+      await size(dock, 'After', 3, 2);
+      await waitText(pane(dock, 'Before'), 'File does not exist');
+      await click(`${dock} ${actionSelector('diff-window')}`);
+      await size(floating, 'After', 3, 2);
+      await click(`${floating} ${actionSelector('image-scale:original')}`);
+      assert.equal(await evaluate('document.querySelector("#diff-window-content .image-columns").dataset.imageScale'), 'original');
+      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      await click(savedFile('stash-note.txt'));
+      await waitText(`${dock} .diff-columns`, 'untracked text saved with images');
+      assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
+      assert.equal((await stashRequests()).some(({path}) => path === 'stash-note.txt'), false);
+      await evaluate('window.fetch = window.imagePreviewQA.fetch; delete window.imagePreviewQA');
+      console.log('PASS Stashes uses the saved base and working snapshot, includes untracked images, and preserves text Diff');
     }
     await verifyImageDiff();
     assert.deepEqual(exceptions, []);

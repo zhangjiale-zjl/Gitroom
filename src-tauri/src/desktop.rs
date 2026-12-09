@@ -1,5 +1,6 @@
 use crate::{
     commands::{self, Action, Event, GitAuthor},
+    image_preview::LocalImageSide,
     repository::{Entry, File, LogPage, Result, StatusSnapshot},
     workspaces::{Project, Workspace, Workspaces},
 };
@@ -268,12 +269,13 @@ async fn revision_files(
     id: String,
     version: u64,
     revision: String,
+    stash: Option<bool>,
 ) -> Result<Vec<File>> {
     blocking(move || {
         app.state::<Desktop>()
             .repos
             .get(&id)?
-            .files(version, &revision)
+            .files(version, &revision, stash.unwrap_or_default())
     })
     .await
 }
@@ -302,13 +304,34 @@ async fn revision_image_preview(
     id: String,
     revision: String,
     path: String,
+    stash: Option<bool>,
 ) -> Result<tauri::ipc::Response> {
     blocking(move || {
         let bytes = app
             .state::<Desktop>()
             .repos
             .get(&id)?
-            .revision_image_preview(&revision, &path)?;
+            .revision_image_preview(&revision, &path, stash.unwrap_or_default())?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_image_preview(
+    app: AppHandle,
+    id: String,
+    version: u64,
+    side: LocalImageSide,
+    path: String,
+    rename: bool,
+) -> Result<tauri::ipc::Response> {
+    blocking(move || {
+        let bytes = app
+            .state::<Desktop>()
+            .repos
+            .get(&id)?
+            .local_image_preview(version, side, &path, rename)?;
         Ok(tauri::ipc::Response::new(bytes))
     })
     .await
@@ -442,6 +465,7 @@ pub fn run() {
             path_history,
             repository_diff,
             revision_image_preview,
+            local_image_preview,
             repository_action,
             workspace_tool,
             crate::terminal::terminal_open,

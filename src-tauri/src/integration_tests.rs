@@ -3,7 +3,7 @@ use crate::{
     repository::Reader,
     workspaces::Workspaces,
 };
-use std::{fs, path::Path, process::Command, sync::Mutex};
+use std::{fs, mem::size_of, path::Path, process::Command, sync::Mutex};
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -25,6 +25,14 @@ fn initialize(path: &Path) {
     git(path, &["config", "user.email", "gitroom@example.invalid"]);
     git(path, &["config", "core.autocrlf", "false"]);
     git(path, &["config", "commit.gpgsign", "false"]);
+}
+
+fn unpack_preview(response: Vec<u8>) -> (serde_json::Value, Vec<u8>) {
+    const HEADER_LENGTH_BYTES: usize = size_of::<u32>();
+    let header_len = u32::from_le_bytes(response[..HEADER_LENGTH_BYTES].try_into().unwrap()) as usize;
+    let header_end = HEADER_LENGTH_BYTES + header_len;
+    let metadata = serde_json::from_slice(&response[HEADER_LENGTH_BYTES..header_end]).unwrap();
+    (metadata, response[header_end..].to_vec())
 }
 
 #[test]
@@ -53,10 +61,7 @@ fn commit_image_previews_read_blob_pairs_through_renames_and_limits() {
 
     let workspace = Workspaces::default().open(root.to_str().unwrap()).unwrap();
     let preview = |revision: &str, path: &str| {
-        let response = workspace.revision_image_preview(revision.trim(), path).unwrap();
-        let header_end = 4 + u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
-        let metadata: serde_json::Value = serde_json::from_slice(&response[4..header_end]).unwrap();
-        (metadata, response[header_end..].to_vec())
+        unpack_preview(workspace.revision_image_preview(revision.trim(), path, false).unwrap())
     };
     let (metadata, payload) = preview(&baseline, "photo [1].png");
     assert_eq!(metadata[0]["state"], "missing");
@@ -83,7 +88,122 @@ fn commit_image_previews_read_blob_pairs_through_renames_and_limits() {
         assert!(metadata[1]["reason"].as_str().unwrap().contains(reason));
         assert!(payload.is_empty());
     }
-    assert!(workspace.revision_image_preview(revision.trim(), "../photo [1].png").is_err());
+    assert!(workspace.revision_image_preview(revision.trim(), "../photo [1].png", false).is_err());
+}
+
+#[test]
+fn local_image_previews_follow_the_index_and_working_tree() {
+    use crate::image_preview::{png_header, LocalImageSide};
+    const OVERSIZE_BYTES: u64 = 8 * 1024 * 1024 + 1;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    initialize(root);
+    let original = png_header(2, 3);
+    let staged = png_header(3, 4);
+    let working = png_header(4, 5);
+    let original_name = "old name.png";
+    let new_name = "new name.png";
+    let workspaces = Workspaces::default();
+    let workspace = workspaces.open(root.to_str().unwrap()).unwrap();
+    let get = |side, path, rename| {
+        unpack_preview(workspace.local_image_preview(workspace.version(), side, path, rename).unwrap())
+    };
+
+    fs::write(root.join("image.png"), original).unwrap();
+    fs::write(root.join(original_name), staged).unwrap();
+    fs::write(root.join("delete.png"), working).unwrap();
+    git(root, &["add", "."]);
+    let (metadata, bytes) = get(LocalImageSide::Index, "image.png", false);
+    assert_eq!(metadata[0]["state"], "missing");
+    assert_eq!(bytes, original);
+    git(root, &["commit", "-m", "Base images"]);
+
+    fs::write(root.join("image.png"), staged).unwrap();
+    git(root, &["add", "image.png"]);
+    fs::write(root.join("image.png"), working).unwrap();
+    assert_eq!(get(LocalImageSide::Index, "image.png", false).1, [original, staged].concat());
+    assert_eq!(get(LocalImageSide::Working, "image.png", false).1, [staged, working].concat());
+
+    fs::write(root.join("loose [1].png"), original).unwrap();
+    let (metadata, bytes) = get(LocalImageSide::Working, "loose [1].png", false);
+    assert_eq!(metadata[0]["state"], "missing");
+    assert_eq!(metadata[1]["mime"], "image/png");
+    assert_eq!(bytes, original);
+    fs::remove_file(root.join("delete.png")).unwrap();
+    let (metadata, bytes) = get(LocalImageSide::Working, "delete.png", false);
+    assert_eq!(metadata[1]["state"], "missing");
+    assert_eq!(bytes, working);
+    git(root, &["add", "-u", "delete.png"]);
+    let (metadata, bytes) = get(LocalImageSide::Index, "delete.png", false);
+    assert_eq!(metadata[1]["state"], "missing");
+    assert_eq!(bytes, working);
+
+    git(root, &["mv", original_name, new_name]);
+    fs::write(root.join(new_name), original).unwrap();
+    let (metadata, bytes) = get(LocalImageSide::Index, original_name, true);
+    assert_eq!(metadata[0]["path"], original_name);
+    assert_eq!(metadata[1]["path"], new_name);
+    assert_eq!(bytes, [staged, staged].concat());
+    let (metadata, bytes) = get(LocalImageSide::Working, original_name, false);
+    assert_eq!(metadata[0]["path"], new_name);
+    assert_eq!(metadata[1]["path"], new_name);
+    assert_eq!(bytes, [staged, original].concat());
+
+    fs::File::create(root.join("large.png")).unwrap().set_len(OVERSIZE_BYTES).unwrap();
+    let (metadata, bytes) = get(LocalImageSide::Working, "large.png", false);
+    assert_eq!(metadata[1]["state"], "unavailable");
+    assert!(metadata[1]["reason"].as_str().unwrap().contains("8 MiB"));
+    assert!(bytes.is_empty());
+    let version = workspace.version();
+    workspace.invalidate();
+    assert!(workspace.local_image_preview(version, LocalImageSide::Working, "image.png", false).is_err());
+    assert!(workspace.local_image_preview(workspace.version(), LocalImageSide::Working, "../image.png", false).is_err());
+}
+
+#[test]
+fn stash_previews_read_saved_tracked_and_untracked_images() {
+    use crate::image_preview::png_header;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    initialize(root);
+    let original = png_header(2, 3);
+    let staged = png_header(3, 4);
+    let saved = png_header(4, 5);
+    let fresh = png_header(5, 6);
+    fs::write(root.join("image.png"), original).unwrap();
+    fs::write(root.join("delete.png"), fresh).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "Image baseline"]);
+    fs::write(root.join("image.png"), staged).unwrap();
+    git(root, &["add", "image.png"]);
+    fs::write(root.join("image.png"), saved).unwrap();
+    fs::remove_file(root.join("delete.png")).unwrap();
+    fs::write(root.join("untracked.png"), fresh).unwrap();
+    fs::write(root.join("untracked.txt"), b"saved text\n").unwrap();
+    git(root, &["stash", "push", "--include-untracked", "-m", "Save images"]);
+    let revision = git(root, &["rev-parse", "stash@{0}"]);
+    let revision = revision.trim();
+    fs::write(root.join("image.png"), fresh).unwrap();
+    fs::write(root.join("untracked.png"), staged).unwrap();
+
+    let workspaces = Workspaces::default();
+    let workspace = workspaces.open(root.to_str().unwrap()).unwrap();
+    let get = |path| unpack_preview(workspace.revision_image_preview(revision, path, true).unwrap());
+    assert_eq!(get("image.png").1, [original, saved].concat());
+    let (metadata, bytes) = get("delete.png");
+    assert_eq!(metadata[1]["state"], "missing");
+    assert_eq!(bytes, fresh);
+    let (metadata, bytes) = get("untracked.png");
+    assert_eq!(metadata[0]["state"], "missing");
+    assert_eq!(bytes, fresh);
+
+    let version = workspace.version();
+    let shown = workspace.files(version, revision, true).unwrap();
+    assert!(shown.contains(&('A', "untracked.png".into(), 0, 0)));
+    assert!(shown.contains(&('A', "untracked.txt".into(), 1, 0)));
+    assert!(!workspace.files(version, revision, false).unwrap().iter().any(|item| item.1 == "untracked.png"));
+    let text = workspace.diff(version, "stash", Some(revision), "untracked.txt").unwrap().unwrap();
+    assert_eq!(text.hunks[0].lines[0].3, "saved text");
 }
 
 #[test]
@@ -217,7 +337,7 @@ fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
     let page = active.log(snapshot.version, 0, 1).unwrap();
     assert!(page.more);
     assert_eq!(page.rows[0].oid, head);
-    let files = active.files(snapshot.version, &head).unwrap();
+    let files = active.files(snapshot.version, &head, false).unwrap();
     assert_eq!(files, vec![('M', "engine file.txt".into(), 1, 1)]);
     assert_eq!(
         active

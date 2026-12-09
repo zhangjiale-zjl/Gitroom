@@ -1,6 +1,9 @@
 import { native } from './native';
 
-type Target = { id: string; revision: string; parent?: string; path: string };
+type Source =
+  | { kind: 'revision' | 'stash'; revision: string }
+  | { kind: 'index' | 'working'; version: number; rename: boolean };
+type Target = { id: string; path: string; source: Source; before?: string; after: string };
 type Scale = 'fit' | 'original';
 type ImageSide =
   | { state: 'missing' }
@@ -10,7 +13,7 @@ type PreviewSide = {
   metadata: ImageSide;
   bytes?: Uint8Array<ArrayBuffer>;
 };
-type View = { target: Target; root: HTMLDivElement; phase: 'idle' | 'queued' | 'started' };
+type View = { key: string; target: Target; root: HTMLDivElement; phase: 'idle' | 'queued' | 'started' };
 
 const HEADER_LENGTH_BYTES = 4;
 const INVALID_RESPONSE = 'Invalid image preview response.';
@@ -48,12 +51,12 @@ function message(text: string) {
   return node;
 }
 
-function imagePane(side: ImageSide, label: string, revision: string | undefined, selectedPath: string) {
+function imagePane(side: ImageSide, label: string, versionLabel: string | undefined, selectedPath: string) {
   const pane = element('section', 'image-pane');
   pane.setAttribute('aria-label', `${label} image`);
   const caption = element('div', 'image-caption');
   const size = element('span', 'image-dimensions');
-  caption.append(element('span', '', label), element('code', '', revision?.slice(0, 8) ?? ''), size);
+  caption.append(element('span', '', label), element('code', '', versionLabel ?? ''), size);
   if (side.state !== 'missing') {
     caption.title = side.path;
     if (side.path !== selectedPath) {
@@ -62,7 +65,7 @@ function imagePane(side: ImageSide, label: string, revision: string | undefined,
     }
   }
   const viewport = element('div', 'image-viewport');
-  const status = side.state === 'missing' ? 'File does not exist in this revision.' :
+  const status = side.state === 'missing' ? 'File does not exist in this version.' :
     side.state === 'unavailable' ? side.reason : 'Decoding image…';
   viewport.append(message(status));
   pane.append(caption, viewport);
@@ -97,8 +100,8 @@ export class ImagePreview {
 
   show(target: Target, requested: boolean) {
     let view = this.current;
-    if (!view || view.target.id !== target.id || view.target.revision !== target.revision ||
-        view.target.path !== target.path) {
+    const key = JSON.stringify([target.id, target.path, target.source]);
+    if (!view || view.key !== key) {
       this.clear();
       const root = element('div', 'diff-columns image-columns');
       root.dataset.imageScale = 'fit';
@@ -108,7 +111,7 @@ export class ImagePreview {
       const prompt = element('div', 'image-message');
       prompt.append(button);
       root.append(prompt);
-      this.current = view = { target, root, phase: 'idle' };
+      this.current = view = { key, target, root, phase: 'idle' };
     }
     if (requested && view.phase === 'idle') {
       view.phase = 'queued';
@@ -126,7 +129,7 @@ export class ImagePreview {
     // Keep one request in flight and skip files left behind during rapid navigation.
     void this.load(view).catch(() => {
       if (this.current === view) {
-        view.root.replaceChildren(message('Could not read the image from this commit.'));
+        view.root.replaceChildren(message('Could not load this image preview.'));
       }
     }).finally(() => {
       this.busy = false;
@@ -135,12 +138,14 @@ export class ImagePreview {
   }
 
   private async load(view: View) {
-    const { id, revision, parent, path } = view.target;
-    const response = await native.revisionImagePreview(id, revision, path);
+    const { id, path, source } = view.target;
+    const response = await ('revision' in source ?
+      native.revisionImagePreview(id, source.revision, path, source.kind === 'stash') :
+      native.localImagePreview(id, source.version, source.kind, path, source.rename));
     if (this.current !== view) return;
     const [before, after] = unpackImagePreview(response);
-    const left = imagePane(before.metadata, 'Before', parent, path);
-    const right = imagePane(after.metadata, 'After', revision, path);
+    const left = imagePane(before.metadata, 'Before', view.target.before, path);
+    const right = imagePane(after.metadata, 'After', view.target.after, path);
     view.root.replaceChildren(left.pane, right.pane, this.splitter());
     this.onLayout();
     await this.decode(view, before, left);

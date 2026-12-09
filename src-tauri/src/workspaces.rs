@@ -2,6 +2,8 @@ use crate::{
     commands::{self, Action, Event},
     repository::{Entry, File, LogPage, Reader, Result, StatusSnapshot},
 };
+#[cfg(any(feature = "desktop", test))]
+use crate::image_preview::LocalImageSide;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -82,8 +84,10 @@ impl Workspace {
         self.read(version, |reader| reader.path_history(path, revisions))
     }
 
-    pub fn files(&self, version: u64, revision: &str) -> Result<Vec<File>> {
-        self.read(version, |reader| reader.revision_files(revision))
+    pub fn files(&self, version: u64, revision: &str, stash: bool) -> Result<Vec<File>> {
+        self.read(version, |reader| {
+            if stash { reader.stash_files(revision) } else { reader.revision_files(revision) }
+        })
     }
 
     pub fn diff(
@@ -98,11 +102,23 @@ impl Workspace {
     }
 
     #[cfg(any(feature = "desktop", test))]
-    pub fn revision_image_preview(&self, revision: &str, path: &str) -> Result<Vec<u8>> {
+    pub fn revision_image_preview(&self, revision: &str, path: &str, stash: bool) -> Result<Vec<u8>> {
         commands::validate_path(path)?;
         // Commit objects are immutable and can be read independently of working-tree status.
         let git = git2::Repository::open(&self.workdir).map_err(|error| error.to_string())?;
-        crate::image_preview::revision_preview(&git, revision, path)
+        crate::image_preview::revision_preview(&git, revision, path, stash)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub fn local_image_preview(
+        &self,
+        version: u64,
+        side: LocalImageSide,
+        path: &str,
+        rename: bool,
+    ) -> Result<Vec<u8>> {
+        commands::validate_path(path)?;
+        self.read(version, |reader| reader.local_image_preview(&self.workdir, side, path, rename))
     }
 
     fn read<R>(&self, version: u64, f: impl FnOnce(&Reader) -> Result<R>) -> Result<R> {

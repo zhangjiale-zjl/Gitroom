@@ -54,9 +54,9 @@ export function buildRepository(snapshot: Snapshot, commits: Commit[], files: Fi
   });
   const stash = snapshot.stash.map(item => ({
     ...item, branch: '', date: '',
-    files: (files.get(item.oid) ?? []).map(file => ({
+    files: (files.get(revisionFilesKey(item.oid, true)) ?? []).map(file => ({
       item: file, revision: item.oid,
-      hunks: diffs.get(diffKey('revision', item.oid, file[1]))?.hunks ?? [],
+      hunks: diffs.get(diffKey('stash', item.oid, file[1]))?.hunks ?? [],
     })),
   }));
   return {
@@ -68,3 +68,4 @@ export function buildRepository(snapshot: Snapshot, commits: Commit[], files: Fi
 }
 
 export const diffKey = (side: string, revision: string | null, path: string) => JSON.stringify([side, revision, path]);
+export const revisionFilesKey = (revision: string, stash = false) => stash ? `stash:${revision}` : revision;

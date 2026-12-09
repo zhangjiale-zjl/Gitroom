@@ -22,7 +22,7 @@
 
 Log 右侧的 **Changed files** 默认按目录分组。点击文件夹按钮可切换平铺列表，选择按项目保存。目录树的双箭头按钮可全部展开或全部折叠。**Changes** 的按钮同时控制 Staged 和 Unstaged，**Changed files** 的按钮控制所选提交的文件列表。也可在分支栏、分支与路径下拉菜单、Diff 文件选择和按目录组织的文件对话框中批量操作。
 
-在 **Log → Changed files** 选择 PNG、JPEG 或 WebP 图片，可在停靠或浮动 Diff 中对照提交前后的版本。两侧支持 **Fit** 和 **100%**，新增或删除的图片只显示存在的一侧。预览按需读取本地 Git 对象，每侧最多 8 MiB、8,388,608 像素，单边最长 8192 像素。
+在 **Log → Changed files**、**Changes** 或 **Stashes** 选择 PNG、JPEG 或 WebP 图片，可在停靠、浮动或全屏 Diff 中并排查看。**Changes** 的 **Staged** 对比 HEAD 与暂存区，**Unstaged** 对比暂存区与工作树。**Stashes** 对比 stash 的基准提交与保存内容，包含 stash 中的未跟踪图片。两侧支持 **Fit** 和 **100%**，新增或删除的图片只显示存在的一侧。预览按需读取，每侧最多 8 MiB、8,388,608 像素，单边最长 8192 像素。
 
 **Changes**、**Changed files**、**Stashes** 和分支文件对比的目录行在右侧显示该目录及其子目录内所有文件的增删行数。折叠目录时也会显示汇总。**Changes** 按暂存区和工作区分别统计。
 

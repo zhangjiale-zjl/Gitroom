@@ -2,7 +2,7 @@ import { native } from './native';
 import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
-import { buildRepository, diffKey } from './native-model';
+import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
@@ -1600,28 +1600,54 @@ function diffFileNav(path, position) {
     </button></div>`;
 }
 
+function diffFileActions(side) {
+  if (!side) return '';
+  const working = side === 'working';
+  return `<div class="diff-actions"><span class="badge">${working?'Unstaged':'Staged'}</span>
+    ${btn(working?'stage-file':'unstage-file',working?'plus':'minus',working?'Stage file':'Unstage file')}
+    ${working?btn('discard','undo','Discard'):''}</div>`;
+}
+
+function imageTarget(entry) {
+  const [kind, path] = entry.item;
+  const target = { id: p().id, path };
+  if (entry.side) {
+    const working = entry.side === 'working';
+    return { ...target, source: { kind: entry.side, version: p().native.snapshot.version, rename: kind === 'R' },
+      before: working ? 'Index' : 'HEAD', after: working ? 'Working tree' : 'Index' };
+  }
+  if (!entry.revision) return null;
+  const stash = state.tab === 'stash';
+  return { ...target, source: { kind: stash ? 'stash' : 'revision', revision: entry.revision },
+    before: stash ? 'Base' : commit()?.parentOids?.[0]?.slice(0, 8),
+    after: stash ? 'Stash' : entry.revision.slice(0, 8) };
+}
+
+const canPreviewImages = () => state.tab === 'log' || state.tab === 'changes' ||
+  (state.tab === 'stash' && state.storage === 'stash');
+
 function renderImageDiff(surface, entry, position, floating) {
   const path = entry.item[1];
-  const collapsed = floating ? diffWindowCollapsed() : state.diffCollapsed;
+  const dockedLog = !floating && state.tab === 'log';
+  const collapsed = floating ? diffWindowCollapsed() : dockedLog && state.diffCollapsed;
   const requested = state.file === path;
-  const preview = entry.revision && !collapsed ? imagePreview.show({
-    id: p().id, revision: entry.revision, parent: commit()?.parentOids?.[0], path
-  }, requested) : null;
+  const target = imageTarget(entry);
+  const preview = target && !collapsed ? imagePreview.show(target, requested) : null;
   if (!preview) imagePreview.clear();
   const scale = imagePreview.scale;
   const zoom = preview && requested ? `<div class="segment" role="group" aria-label="Image zoom">
     <button type="button" data-action="image-scale:fit" aria-pressed="${scale === 'fit'}" title="Fit images to their panes">Fit</button>
     <button type="button" data-action="image-scale:original" aria-pressed="${scale === 'original'}" title="Show images at their original size">100%</button></div>` : '';
-  const windowTools = floating ? '' : diffCollapseButton(collapsed, false) +
-    iconBtn('diff-window','popout','Open floating Diff') + iconBtn('diff-fullscreen','maximize','Open fullscreen Diff');
+  const windowTools = (dockedLog ? diffCollapseButton(collapsed, false) : '') +
+    (floating ? '' : iconBtn('diff-window','popout','Open floating Diff') + iconBtn('diff-fullscreen','maximize','Open fullscreen Diff'));
   surface.dataset.layout = 'image';
-  surface.innerHTML = `${floating ? '' : paneSplitter('diff')}<div class="diff-bar" role="group" aria-label="Diff tools">
-    ${diffFileNav(path, position)}<div class="diff-options">${zoom}${windowTools}</div></div>`;
+  surface.innerHTML = `${dockedLog ? paneSplitter('diff') : ''}<div class="diff-bar" role="group" aria-label="Diff tools">
+    ${diffFileNav(path, position)}${diffFileActions(entry.side)}<div class="diff-options">${zoom}${windowTools}</div></div>`;
   if (preview) {
-    preview.id = floating ? '' : 'diff-dock-columns';
+    preview.id = dockedLog ? 'diff-dock-columns' : '';
     surface.append(preview);
   } else {
-    surface.insertAdjacentHTML('beforeend', `<div ${floating ? '' : 'id="diff-dock-columns" '}class="diff-columns image-columns">
+    surface.insertAdjacentHTML('beforeend', `<div ${dockedLog ? 'id="diff-dock-columns" ' : ''}class="diff-columns image-columns">
       ${collapsed ? '' : '<div class="image-message" role="status">Select one commit to preview images.</div>'}</div>`);
   }
   applyPaneLayout();
@@ -1650,7 +1676,7 @@ function renderDiff(offsets=[]) {
   }
   const [kind,path,added,removed]=entry.item, hunks=entry.hunks;
   const position=`${fileIndex+1} / ${entries.length}`;
-  if (p().native && state.tab === 'log' && !added && !removed && /\.(?:png|jpe?g|webp)$/i.test(path)) {
+  if (p().native && canPreviewImages() && kind !== 'U' && !added && !removed && /\.(?:png|jpe?g|webp)$/i.test(path)) {
     renderImageDiff(surface, entry, position, floating);
     return;
   }
@@ -1668,9 +1694,7 @@ function renderDiff(offsets=[]) {
     <output class="diff-hunk-position" aria-label="Hunk position">${hunks.length&&index+1} / ${hunks.length}</output>
     ${iconBtn('hunk-next','down',hunkNavLabel(1,index,hunks.length,fileIndex,entries.length))}</div>`;
   const working=entry.side==='working';
-  const actions=entry.side?`<div class="diff-actions"><span class="badge">${working?'Unstaged':'Staged'}</span>
-    ${btn(working?'stage-file':'unstage-file',working?'plus':'minus',working?'Stage file':'Unstage file')}
-    ${working?btn('discard','undo','Discard'):''}</div>`:'';
+  const actions=diffFileActions(entry.side);
   const dockedLog=!floating&&state.tab==='log';
   const display=`<div class="diff-options">${segment}${dockedLog?diffCollapseButton(state.diffCollapsed,false):''}
     ${floating?'':iconBtn('diff-window','popout','Open floating Diff')+iconBtn('diff-fullscreen','maximize','Open fullscreen Diff')}</div>`;
@@ -2071,7 +2095,7 @@ function worktreeActions(tree) {
 function renderStorage() {
   if(p().native&&state.storage==='shelf') {advanced.shelfPanel(renderMaster,masterRow);return;}
   const stashes=state.storage==='stash', entry=storageEntry();
-  if(p().native&&entry) ensureNativeFiles([entry.oid]);
+  if(p().native&&entry) ensureNativeFiles([entry.oid], true);
   const title=stashes?'Stashes':'Shelf', glyph=stashes?'stash':'shelf';
   const switcher=`<div class="segment" role="group" aria-label="Saved changes type">
     <button type="button" data-action="storage:stash" aria-pressed="${stashes}">Stashes</button>
@@ -2109,7 +2133,7 @@ function renderWorkspace(focusAction='') {
   if(!paneDrag?.isWindow) finishPaneDrag(false);
   const workspace=$('workspace'), model=p().native;
   const loading=model&&(!model.snapshot.version||(state.tab!=='log'&&!model.statusReady));
-  if (loading || state.tab !== 'log') imagePreview.clear();
+  if (loading || !canPreviewImages()) imagePreview.clear();
   workspace.setAttribute('aria-busy',Boolean(loading&&!model.loadError));
   if(loading) {
     const message=model.loadError||(model.snapshot.version?'Loading repository status…':'Loading repository…');
@@ -4588,7 +4612,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'hunk-prev':case 'hunk-next':navigateHunk(key==='hunk-prev'?-1:1,source,clickCount);return;
     case 'image-preview': {
       const entry = selectedEntry();
-      if (entry) selectFile('commit', entry.item[1]);
+      if (entry) selectFile(entry.side || 'commit', entry.item[1]);
       activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
       return;
     }
@@ -4640,6 +4664,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       return;
     }
     case 'storage':
+      if (state.storage !== value) closeDiffWindow(false);
       state.storage=value;state.entry='';state.file='';renderWorkspace();return;
     case 'entry':case 'worktree':selectMaster(key,value);return;
     case 'stash-new':case 'shelf-new':
@@ -5169,7 +5194,7 @@ function nativeLogRefs(snapshot) {
 function showNativeSnapshot(project,snapshot,page) {
   const model=project.native;
   if(snapshot.version!==model.snapshot.version) {
-    for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')) model.diffs.delete(key);
+    for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')&&!key.startsWith('["stash",')) model.diffs.delete(key);
   }
   if(page) {
     model.rows=page.rows;
@@ -5246,16 +5271,16 @@ async function ensureNativePath(path) {
     if(p()===project&&!String(error).includes('repository changed')) toast(String(error));
   } finally {record.running=false;}
 }
-function ensureNativeFiles(revisions) {
+function ensureNativeFiles(revisions, stash = false) {
   const project=p(), model=project.native;
   if(!model||!model.snapshot.version) return;
-  model.visibleFileRevisions=new Set(revisions);
+  model.visibleFileRevisions=new Set(revisions.map(revision=>revisionFilesKey(revision,stash)));
   const version=model.snapshot.version;
   for(const revision of revisions) {
-    const pendingKey='files:'+version+':'+revision;
-    if(model.files.has(revision)||model.pending.has(pendingKey)) continue;
-    const pending=native.files(project.id,version,revision).then(files=>{
-      setLimited(model.files,revision,files,nativeFileLimit,model.visibleFileRevisions);
+    const key=revisionFilesKey(revision,stash), pendingKey='files:'+version+':'+key;
+    if(model.files.has(key)||model.pending.has(pendingKey)) continue;
+    const pending=native.files(project.id,version,revision,stash).then(files=>{
+      setLimited(model.files,key,files,nativeFileLimit,model.visibleFileRevisions);
       rebuildNative(project);
       if(p()!==project) return;
       if(state.tab==='log') {renderInspector();renderDiff();}
@@ -5271,7 +5296,7 @@ function prepareNativeDiff(entry) {
   const project=p(), model=project.native;
   if(!model) return true;
   const path=entry.item[1];
-  const side=entry.side||'revision';
+  const side=entry.side||(state.tab==='stash'?'stash':'revision');
   const revisions=entry.revision?[entry.revision]:side==='revision'?
     selectedCommits().filter(row=>row.files.some(file=>file[1]===path)).map(row=>row.oid):[null];
   let ready=true;
@@ -5282,7 +5307,7 @@ function prepareNativeDiff(entry) {
     if(model.pending.has(key)) continue;
     const version=model.snapshot.version;
     const pending=native.diff(project.id,version,side,revision,path).then(patch=>{
-      if(version!==model.snapshot.version&&side!=='revision') return;
+      if(version!==model.snapshot.version&&entry.side) return;
       setLimited(model.diffs,key,patch,Math.max(nativeDiffLimit,revisions.length));
       rebuildNative(project);
       if(p()===project) renderDiff();

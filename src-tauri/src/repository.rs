@@ -4,12 +4,15 @@ use git2::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File as WorktreeFile,
     hash::{Hash, Hasher},
     io::Read,
     path::{Path, PathBuf},
 };
+
+#[cfg(any(feature = "desktop", test))]
+use crate::image_preview::{self, LocalImageSide};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub type File = (char, String, usize, usize);
@@ -278,13 +281,7 @@ impl Reader {
     }
 
     fn changes(&self) -> Result<Vec<Change>> {
-        let mut options = StatusOptions::new();
-        options
-            .include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .renames_head_to_index(true)
-            .renames_index_to_workdir(true);
-        let statuses = self.git.statuses(Some(&mut options)).map_err(error)?;
+        let statuses = self.git.statuses(Some(&mut local_status_options())).map_err(error)?;
         let changed = statuses
             .iter()
             .fold(Status::empty(), |all, entry| all | entry.status());
@@ -613,6 +610,23 @@ impl Reader {
         Ok(files)
     }
 
+    pub fn stash_files(&self, revision: &str) -> Result<Vec<File>> {
+        let mut files = self.revision_files(revision)?;
+        if let Some(untracked) = stash_untracked_diff(&self.git, revision, None)? {
+            let tracked: HashSet<_> = files.iter().map(|item| item.1.as_str()).collect();
+            let mut added = Vec::new();
+            for index in 0..untracked.deltas().len() {
+                let (file, _) = file_patch(&untracked, index)?;
+                if !tracked.contains(file.1.as_str()) {
+                    added.push(file);
+                }
+            }
+            files.extend(added);
+            files.sort_by(|left, right| left.1.cmp(&right.1));
+        }
+        Ok(files)
+    }
+
     pub fn compare_branch_history(&self, before: &str, after: &str) -> Result<[BranchHistory; 2]> {
         let before = Oid::from_str(before).map_err(error)?;
         let after = Oid::from_str(after).map_err(error)?;
@@ -685,12 +699,39 @@ impl Reader {
     pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {
         let diff = match side {
             "revision" => revision_file_diff(&self.git, revision.ok_or("Missing revision")?, path)?,
+            "stash" => stash_file_diff(&self.git, revision.ok_or("Missing stash revision")?, path)?,
             "index" | "working" => self.local_diff(side, diff_options(Some(path)), true)?,
             _ => return Err("Unsupported Diff view.".into()),
         };
         diff_file_index(&diff, path)
             .map(|index| entry(&diff, index))
             .transpose()
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub fn local_image_preview(
+        &self,
+        workdir: &Path,
+        side: LocalImageSide,
+        path: &str,
+        rename: bool,
+    ) -> Result<Vec<u8>> {
+        self.git.index().and_then(|mut index| index.read(true)).map_err(error)?;
+        if !rename {
+            let diff = self.local_diff(side.name(), diff_options(Some(path)), true)?;
+            if let Some(delta) = diff_file_index(&diff, path).and_then(|index| diff.get_delta(index)) {
+                return image_preview::local_preview(&self.git, workdir, side, delta);
+            }
+        }
+        // Status groups a rename and its subsequent edits under the original path.
+        let statuses = self.git.statuses(Some(&mut local_status_options())).map_err(error)?;
+        let delta = statuses.iter().find(|status| status.path() == Some(path))
+            .and_then(|status| match side {
+                LocalImageSide::Index => status.head_to_index(),
+                LocalImageSide::Working => status.index_to_workdir(),
+            })
+            .ok_or("The file is no longer changed on this side of the index.")?;
+        image_preview::local_preview(&self.git, workdir, side, delta)
     }
 
     fn collect_local_line_totals<'status>(
@@ -837,6 +878,16 @@ fn status_kind(status: Status, flags: [Status; 4]) -> Option<char> {
         .map(|(_, kind)| kind)
 }
 
+fn local_status_options() -> StatusOptions {
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true);
+    options
+}
+
 fn gix_row(repo: &gix::Repository, id: Oid) -> Option<Commit> {
     let oid = id.to_string();
     let commit = repo
@@ -896,6 +947,31 @@ pub(crate) fn revision_file_diff<'repo>(
         }
     }
     Ok(filtered)
+}
+
+fn stash_untracked_diff<'repo>(
+    git: &'repo Repository,
+    revision: &str,
+    path: Option<&str>,
+) -> Result<Option<Diff<'repo>>> {
+    const UNTRACKED_STASH_PARENT: usize = 2;
+    let id = Oid::from_str(revision).map_err(error)?;
+    let commit = git.find_commit(id).map_err(error)?;
+    if commit.parent_count() <= UNTRACKED_STASH_PARENT {
+        return Ok(None);
+    }
+    let tree = commit.parent(UNTRACKED_STASH_PARENT).and_then(|parent| parent.tree()).map_err(error)?;
+    git.diff_tree_to_tree(None, Some(&tree), Some(&mut diff_options(path)))
+        .map(Some)
+        .map_err(error)
+}
+
+pub(crate) fn stash_file_diff<'repo>(git: &'repo Repository, revision: &str, path: &str) -> Result<Diff<'repo>> {
+    let diff = revision_file_diff(git, revision, path)?;
+    if diff_file_index(&diff, path).is_some() {
+        return Ok(diff);
+    }
+    Ok(stash_untracked_diff(git, revision, Some(path))?.unwrap_or(diff))
 }
 
 fn split_image_rename(delta: DiffDelta<'_>) -> Option<[&str; 2]> {

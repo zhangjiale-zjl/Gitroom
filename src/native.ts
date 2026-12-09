@@ -76,11 +76,14 @@ export const native = {
   trackedPaths: (id: string) => invoke<string[]>('tracked_paths', { id }),
   pathHistory: (id: string, version: number, path: string, revisions: string[]) =>
     invoke<string[]>('path_history', { id, version, path, revisions }),
-  files: (id: string, version: number, revision: string) => invoke<File[]>('revision_files', { id, version, revision }),
+  files: (id: string, version: number, revision: string, stash = false) =>
+    invoke<File[]>('revision_files', { id, version, revision, stash }),
   diff: (id: string, version: number, side: string, revision: string | null, path: string) =>
     invoke<Entry | null>('repository_diff', { id, version, side, revision, path }),
-  revisionImagePreview: (id: string, revision: string, path: string) =>
-    invoke<ArrayBuffer>('revision_image_preview', { id, revision, path }),
+  revisionImagePreview: (id: string, revision: string, path: string, stash: boolean) =>
+    invoke<ArrayBuffer>('revision_image_preview', { id, revision, path, stash }),
+  localImagePreview: (id: string, version: number, side: 'index' | 'working', path: string, rename: boolean) =>
+    invoke<ArrayBuffer>('local_image_preview', { id, version, side, path, rename }),
   action: (id: string, action: Action, receive: (event: Output) => void) => {
     const output = new Channel<Output>();
     output.onmessage = receive;

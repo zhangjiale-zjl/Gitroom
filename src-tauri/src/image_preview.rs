@@ -1,6 +1,7 @@
-use crate::repository::{diff_file_index, revision_file_diff, Result};
-use git2::{DiffFile, FileMode, ObjectType, Odb, OdbObject, Repository};
-use serde::Serialize;
+use crate::repository::{diff_file_index, revision_file_diff, stash_file_diff, Result};
+use git2::{Delta, DiffDelta, DiffFile, FileMode, ObjectType, Odb, OdbObject, Repository};
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Read, path::Path};
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 8 * 1024 * 1024;
@@ -8,6 +9,24 @@ const MAX_IMAGE_EDGE: u32 = 8192;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SIGNATURE: &[u8] = b"\xff\xd8";
 const LFS_SIGNATURE: &[u8] = b"version https://git-lfs.github.com/spec/v1";
+const IMAGE_SIZE_MESSAGE: &str = "Image exceeds the 8 MiB preview limit.";
+const REGULAR_FILE_MESSAGE: &str = "Only regular image files can be previewed.";
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LocalImageSide {
+    Index,
+    Working,
+}
+
+impl LocalImageSide {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Working => "working",
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -24,21 +43,76 @@ enum Metadata {
     },
 }
 
-struct Preview<'odb> {
-    metadata: Metadata,
-    object: Option<OdbObject<'odb>>,
+enum ImageData<'odb> {
+    Blob(OdbObject<'odb>),
+    Working(Vec<u8>),
 }
 
-pub(crate) fn revision_preview(git: &Repository, revision: &str, path: &str) -> Result<Vec<u8>> {
-    let diff = revision_file_diff(git, revision, path)?;
+impl ImageData<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Blob(object) => object.data(),
+            Self::Working(bytes) => bytes,
+        }
+    }
+}
+
+struct Preview<'odb> {
+    metadata: Metadata,
+    data: Option<ImageData<'odb>>,
+}
+
+impl Preview<'_> {
+    fn missing() -> Self {
+        Self {
+            metadata: Metadata::Missing,
+            data: None,
+        }
+    }
+}
+
+pub(crate) fn revision_preview(
+    git: &Repository,
+    revision: &str,
+    path: &str,
+    stash: bool,
+) -> Result<Vec<u8>> {
+    let diff = if stash {
+        stash_file_diff(git, revision, path)
+    } else {
+        revision_file_diff(git, revision, path)
+    }?;
     let delta = diff_file_index(&diff, path)
         .and_then(|index| diff.get_delta(index))
-        .ok_or("The file is not changed in this commit.")?;
+        .ok_or("The file is not changed in this revision.")?;
     let odb = git.odb().map_err(|error| error.to_string())?;
-    let sides = [
-        preview(&odb, delta.old_file()),
-        preview(&odb, delta.new_file()),
-    ];
+    pack([
+        object_preview(&odb, delta.old_file()),
+        object_preview(&odb, delta.new_file()),
+    ])
+}
+
+pub(crate) fn local_preview(
+    git: &Repository,
+    workdir: &Path,
+    side: LocalImageSide,
+    delta: DiffDelta<'_>,
+) -> Result<Vec<u8>> {
+    let odb = git.odb().map_err(|error| error.to_string())?;
+    let before = object_preview(&odb, delta.old_file());
+    let after_file = delta.new_file();
+    let after = match (side, delta.status()) {
+        (LocalImageSide::Index, _) => object_preview(&odb, after_file),
+        (LocalImageSide::Working, Delta::Deleted) => Preview::missing(),
+        (LocalImageSide::Working, _) => preview(
+            &after_file,
+            load_worktree(workdir, &after_file).map(ImageData::Working),
+        ),
+    };
+    pack([before, after])
+}
+
+fn pack(sides: [Preview<'_>; 2]) -> Result<Vec<u8>> {
     let header = serde_json::to_vec(&[&sides[0].metadata, &sides[1].metadata])
         .map_err(|error| error.to_string())?;
     let header_len = u32::try_from(header.len())
@@ -46,7 +120,7 @@ pub(crate) fn revision_preview(git: &Repository, revision: &str, path: &str) -> 
         .to_le_bytes();
     let payloads = sides
         .iter()
-        .filter_map(|side| side.object.as_ref().map(OdbObject::data));
+        .filter_map(|side| side.data.as_ref().map(ImageData::bytes));
     let payload_len: usize = payloads.clone().map(<[u8]>::len).sum();
     // An LE header length precedes the JSON metadata and the raw image bytes in side order.
     let mut response = Vec::with_capacity(header_len.len() + header.len() + payload_len);
@@ -58,59 +132,101 @@ pub(crate) fn revision_preview(git: &Repository, revision: &str, path: &str) -> 
     Ok(response)
 }
 
-fn preview<'odb>(odb: &'odb Odb<'_>, file: DiffFile<'_>) -> Preview<'odb> {
+fn object_preview<'odb>(odb: &'odb Odb<'_>, file: DiffFile<'_>) -> Preview<'odb> {
     if file.id().is_zero() {
-        return Preview {
-            metadata: Metadata::Missing,
-            object: None,
-        };
+        return Preview::missing();
     }
+    preview(&file, load_blob(odb, &file).map(ImageData::Blob))
+}
+
+fn preview<'odb>(
+    file: &DiffFile<'_>,
+    image: std::result::Result<ImageData<'odb>, &'static str>,
+) -> Preview<'odb> {
     let path = file
         .path()
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    match load_image(odb, file) {
-        Ok((object, mime)) => Preview {
+    match image.and_then(|data| image_type(data.bytes()).map(|mime| (data, mime))) {
+        Ok((data, mime)) => Preview {
             metadata: Metadata::Ready {
                 path,
                 mime,
-                size: object.data().len(),
+                size: data.bytes().len(),
             },
-            object: Some(object),
+            data: Some(data),
         },
         Err(reason) => Preview {
             metadata: Metadata::Unavailable { path, reason },
-            object: None,
+            data: None,
         },
     }
 }
 
-fn load_image<'odb>(
+fn load_blob<'odb>(
     odb: &'odb Odb<'_>,
-    file: DiffFile<'_>,
-) -> std::result::Result<(OdbObject<'odb>, &'static str), &'static str> {
+    file: &DiffFile<'_>,
+) -> std::result::Result<OdbObject<'odb>, &'static str> {
     const MISSING_OBJECT: &str = "Image data is unavailable in this repository.";
-    if !matches!(
-        file.mode(),
-        FileMode::Blob | FileMode::BlobGroupWritable | FileMode::BlobExecutable
-    ) {
-        return Err("Only regular image files can be previewed.");
-    }
+    require_regular_image(file.mode())?;
     let (size, kind) = odb.read_header(file.id()).map_err(|_| MISSING_OBJECT)?;
     if kind != ObjectType::Blob {
         return Err(MISSING_OBJECT);
     }
     if size > MAX_IMAGE_BYTES {
-        return Err("Image exceeds the 8 MiB preview limit.");
+        return Err(IMAGE_SIZE_MESSAGE);
     }
-    let object = odb.read(file.id()).map_err(|_| MISSING_OBJECT)?;
-    let mime = image_type(object.data())?;
-    Ok((object, mime))
+    odb.read(file.id()).map_err(|_| MISSING_OBJECT)
+}
+
+fn load_worktree(
+    workdir: &Path,
+    file: &DiffFile<'_>,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    const UNREADABLE: &str = "Image data is unavailable in the working tree.";
+    const MAX_READ_BYTES: u64 = MAX_IMAGE_BYTES as u64 + 1;
+    require_regular_image(file.mode())?;
+    let path = workdir.join(file.path().ok_or(UNREADABLE)?);
+    if !fs::symlink_metadata(&path)
+        .map_err(|_| UNREADABLE)?
+        .is_file()
+    {
+        return Err(REGULAR_FILE_MESSAGE);
+    }
+    let resolved = dunce::canonicalize(&path).map_err(|_| UNREADABLE)?;
+    if !resolved.starts_with(workdir) {
+        return Err("Image is outside the working tree.");
+    }
+    let input = fs::File::open(resolved).map_err(|_| UNREADABLE)?;
+    let metadata = input.metadata().map_err(|_| UNREADABLE)?;
+    if !metadata.is_file() {
+        return Err(REGULAR_FILE_MESSAGE);
+    }
+    let size = metadata.len();
+    if size > MAX_IMAGE_BYTES as u64 {
+        return Err(IMAGE_SIZE_MESSAGE);
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    input
+        .take(MAX_READ_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| UNREADABLE)?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(IMAGE_SIZE_MESSAGE);
+    }
+    Ok(bytes)
+}
+
+fn require_regular_image(mode: FileMode) -> std::result::Result<(), &'static str> {
+    match mode {
+        FileMode::Blob | FileMode::BlobGroupWritable | FileMode::BlobExecutable => Ok(()),
+        _ => Err(REGULAR_FILE_MESSAGE),
+    }
 }
 
 fn image_type(bytes: &[u8]) -> std::result::Result<&'static str, &'static str> {
     if bytes.starts_with(LFS_SIGNATURE) {
-        return Err("Git LFS pointer. Image data is outside this commit.");
+        return Err("Git LFS pointer. Preview requires the image data.");
     }
     let (mime, dimensions) = if bytes.starts_with(PNG_SIGNATURE) {
         ("image/png", png_dimensions(bytes))
