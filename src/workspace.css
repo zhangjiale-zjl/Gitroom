@@ -276,6 +276,20 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .diff-columns {position: relative; display: grid; grid-template-columns: minmax(0,var(--panel-compare,50%)) minmax(0,1fr); flex: 1; min-height: 0}
 .diff-columns.unified {grid-template-columns: minmax(0,1fr)}
 .diff-columns > [data-pane-drag=compare] {position: absolute; inset: 0 auto 0 calc(var(--panel-compare,50%) - 4px)}
+.image-columns {grid-template-rows: minmax(0,1fr)}
+.image-pane {display: flex; flex-direction: column; min-width: 0; min-height: 0}
+.image-pane + .image-pane {border-left: 1px solid var(--line)}
+.image-caption {display: flex; align-items: center; min-height: 24px; gap: 8px; flex: none; overflow: hidden; padding: 0 9px; background: var(--chrome); color: var(--quiet); font-size: 11px}
+.image-caption code, .image-dimensions {color: var(--muted); white-space: nowrap}
+.image-caption code {overflow: hidden; text-overflow: ellipsis}
+.image-source {min-width: 0}
+.image-dimensions {margin-left: auto; font: 11px var(--mono)}
+.image-viewport {display: grid; grid-template-rows: minmax(0,1fr); min-height: 0; flex: 1; overflow: auto; background: var(--canvas)}
+.image-stage {display: flex; align-items: center; justify-content: center; width: max-content; min-width: 100%; height: max-content; min-height: 100%; padding: 12px}
+.image-canvas {display: block; flex: none; background: conic-gradient(var(--chrome) 25%,var(--raised) 0 50%,var(--chrome) 0 75%,var(--raised) 0) 0 0 / 16px 16px; outline: 1px solid var(--line)}
+.image-columns[data-image-scale=fit] .image-stage {width: 100%; height: 100%}
+.image-columns[data-image-scale=fit] .image-canvas {max-width: 100%; max-height: 100%; object-fit: contain}
+.image-message {display: grid; grid-column: 1 / -1; place-content: center; padding: 18px; text-align: center; color: var(--muted)}
 .code-pane {overflow: auto; overflow-anchor: none}
 .code-pane + .code-pane {border-left: 1px solid var(--line)}
 .code-top {position: sticky; z-index: 1; top: 0; display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 9px; background: var(--chrome); color: var(--quiet); font-size: 11px; flex: none}

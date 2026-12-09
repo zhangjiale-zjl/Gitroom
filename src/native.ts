@@ -79,6 +79,8 @@ export const native = {
   files: (id: string, version: number, revision: string) => invoke<File[]>('revision_files', { id, version, revision }),
   diff: (id: string, version: number, side: string, revision: string | null, path: string) =>
     invoke<Entry | null>('repository_diff', { id, version, side, revision, path }),
+  revisionImagePreview: (id: string, revision: string, path: string) =>
+    invoke<ArrayBuffer>('revision_image_preview', { id, revision, path }),
   action: (id: string, action: Action, receive: (event: Output) => void) => {
     const output = new Channel<Output>();
     output.onmessage = receive;

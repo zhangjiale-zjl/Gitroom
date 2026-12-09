@@ -6,6 +6,8 @@
 mod commands;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(any(feature = "desktop", test))]
+mod image_preview;
 #[cfg(test)]
 mod integration_tests;
 mod repository;

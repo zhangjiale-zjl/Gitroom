@@ -595,10 +595,22 @@ impl Reader {
     }
 
     pub fn revision_files(&self, revision: &str) -> Result<Vec<File>> {
-        let diff = self.revision_diff(revision, None)?;
-        (0..diff.deltas().len())
-            .map(|index| file_patch(&diff, index).map(|(item, _)| item))
-            .collect()
+        let diff = revision_diff(&self.git, revision, None)?;
+        let mut files = Vec::with_capacity(diff.deltas().len());
+        for (index, delta) in diff.deltas().enumerate() {
+            if let Some(paths) = split_image_rename(delta) {
+                for path in paths {
+                    let original = revision_diff(&self.git, revision, Some(path))?;
+                    files.push(file_patch(&original, 0)?.0);
+                }
+            } else {
+                files.push(file_patch(&diff, index)?.0);
+            }
+        }
+        if files.len() != diff.deltas().len() {
+            files.sort_by(|left, right| left.1.cmp(&right.1));
+        }
+        Ok(files)
     }
 
     pub fn compare_branch_history(&self, before: &str, after: &str) -> Result<[BranchHistory; 2]> {
@@ -672,47 +684,13 @@ impl Reader {
 
     pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {
         let diff = match side {
-            "revision" => {
-                let revision = revision.ok_or("Missing revision")?;
-                let filtered = self.revision_diff(revision, Some(path))?;
-                // A destination-only pathspec presents renames as additions.
-                if filtered
-                    .get_delta(0)
-                    .is_some_and(|delta| delta.status() == Delta::Added)
-                {
-                    self.revision_diff(revision, None)?
-                } else {
-                    filtered
-                }
-            }
+            "revision" => revision_file_diff(&self.git, revision.ok_or("Missing revision")?, path)?,
             "index" | "working" => self.local_diff(side, diff_options(Some(path)), true)?,
             _ => return Err("Unsupported Diff view.".into()),
         };
-        let index = diff.deltas().position(|delta| {
-            delta
-                .new_file()
-                .path_bytes()
-                .or(delta.old_file().path_bytes())
-                == Some(path.as_bytes())
-        });
-        index.map(|index| entry(&diff, index)).transpose()
-    }
-
-    fn revision_diff(&self, revision: &str, path: Option<&str>) -> Result<Diff<'_>> {
-        let id = Oid::from_str(revision).map_err(error)?;
-        let commit = self.git.find_commit(id).map_err(error)?;
-        let tree = commit.tree().map_err(error)?;
-        let parent = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
-        let mut options = diff_options(path);
-        let mut diff = self
-            .git
-            .diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut options))
-            .map_err(error)?;
-        if path.is_none() {
-            diff.find_similar(Some(DiffFindOptions::new().renames(true)))
-                .map_err(error)?;
-        }
-        Ok(diff)
+        diff_file_index(&diff, path)
+            .map(|index| entry(&diff, index))
+            .transpose()
     }
 
     fn collect_local_line_totals<'status>(
@@ -877,6 +855,78 @@ fn gix_row(repo: &gix::Repository, id: Oid) -> Option<Commit> {
         authored: author.time().ok()?.seconds,
         committed: committer.time().ok()?.seconds,
         parents: commit.parent_ids().map(|id| id.to_string()).collect(),
+    })
+}
+
+fn revision_diff<'repo>(
+    git: &'repo Repository,
+    revision: &str,
+    path: Option<&str>,
+) -> Result<Diff<'repo>> {
+    let id = Oid::from_str(revision).map_err(error)?;
+    let commit = git.find_commit(id).map_err(error)?;
+    let tree = commit.tree().map_err(error)?;
+    let parent = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
+    let mut options = diff_options(path);
+    let mut diff = git
+        .diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut options))
+        .map_err(error)?;
+    if path.is_none() {
+        diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+            .map_err(error)?;
+    }
+    Ok(diff)
+}
+
+pub(crate) fn revision_file_diff<'repo>(
+    git: &'repo Repository,
+    revision: &str,
+    path: &str,
+) -> Result<Diff<'repo>> {
+    let filtered = revision_diff(git, revision, Some(path))?;
+    // A destination-only pathspec presents renames as additions.
+    if filtered.get_delta(0).is_some_and(|delta| delta.status() == Delta::Added) {
+        let candidates = revision_diff(git, revision, None)?;
+        let split = diff_file_index(&candidates, path)
+            .and_then(|index| candidates.get_delta(index))
+            .and_then(split_image_rename)
+            .is_some();
+        if !split {
+            return Ok(candidates);
+        }
+    }
+    Ok(filtered)
+}
+
+fn split_image_rename(delta: DiffDelta<'_>) -> Option<[&str; 2]> {
+    if delta.status() != Delta::Renamed || delta.old_file().id() == delta.new_file().id() {
+        return None;
+    }
+    let old = delta.old_file().path()?;
+    let new = delta.new_file().path()?;
+    // Similarity signatures can pair unrelated raster files across encodings.
+    if raster_extension(old)? == raster_extension(new)? {
+        return None;
+    }
+    Some([old.to_str()?, new.to_str()?])
+}
+
+fn raster_extension(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+pub(crate) fn diff_file_index(diff: &Diff<'_>, path: &str) -> Option<usize> {
+    diff.deltas().position(|delta| {
+        delta
+            .new_file()
+            .path_bytes()
+            .or(delta.old_file().path_bytes())
+            == Some(path.as_bytes())
     })
 }
 

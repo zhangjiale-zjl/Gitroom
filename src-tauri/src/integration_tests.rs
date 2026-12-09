@@ -28,6 +28,65 @@ fn initialize(path: &Path) {
 }
 
 #[test]
+fn commit_image_previews_read_blob_pairs_through_renames_and_limits() {
+    use crate::image_preview::png_header;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    initialize(root);
+    let old = png_header(2, 3);
+    let new = png_header(4, 2);
+    fs::write(root.join("rename-me.png"), old).unwrap();
+    fs::write(root.join("removed.png"), new).unwrap();
+    fs::write(root.join("photo [1].png"), old).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "Add images"]);
+    let baseline = git(root, &["rev-parse", "HEAD"]);
+    fs::rename(root.join("rename-me.png"), root.join("renamed.PNG")).unwrap();
+    fs::remove_file(root.join("removed.png")).unwrap();
+    fs::write(root.join("photo [1].png"), new).unwrap();
+    fs::write(root.join("oversize.png"), vec![0; 8 * 1024 * 1024 + 1]).unwrap();
+    fs::write(root.join("lfs.png"), b"version https://git-lfs.github.com/spec/v1\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "Update images"]);
+    let revision = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("photo [1].png"), b"different working tree contents").unwrap();
+
+    let workspace = Workspaces::default().open(root.to_str().unwrap()).unwrap();
+    let preview = |revision: &str, path: &str| {
+        let response = workspace.revision_image_preview(revision.trim(), path).unwrap();
+        let header_end = 4 + u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
+        let metadata: serde_json::Value = serde_json::from_slice(&response[4..header_end]).unwrap();
+        (metadata, response[header_end..].to_vec())
+    };
+    let (metadata, payload) = preview(&baseline, "photo [1].png");
+    assert_eq!(metadata[0]["state"], "missing");
+    assert_eq!(metadata[1]["mime"], "image/png");
+    assert_eq!(payload, old);
+
+    let (metadata, payload) = preview(&revision, "photo [1].png");
+    assert_eq!(metadata[0]["size"], old.len());
+    assert_eq!(metadata[1]["size"], new.len());
+    assert_eq!(payload, [old, new].concat());
+
+    let (metadata, payload) = preview(&revision, "renamed.PNG");
+    assert_eq!(metadata[0]["path"], "rename-me.png");
+    assert_eq!(metadata[1]["path"], "renamed.PNG");
+    assert_eq!(payload, [old, old].concat());
+
+    let (metadata, payload) = preview(&revision, "removed.png");
+    assert_eq!(metadata[1]["state"], "missing");
+    assert_eq!(payload, new);
+
+    for (file, reason) in [("oversize.png", "8 MiB"), ("lfs.png", "Git LFS")] {
+        let (metadata, payload) = preview(&revision, file);
+        assert_eq!(metadata[1]["state"], "unavailable");
+        assert!(metadata[1]["reason"].as_str().unwrap().contains(reason));
+        assert!(payload.is_empty());
+    }
+    assert!(workspace.revision_image_preview(revision.trim(), "../photo [1].png").is_err());
+}
+
+#[test]
 fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("working tree");

@@ -297,6 +297,24 @@ async fn repository_diff(
 }
 
 #[tauri::command]
+async fn revision_image_preview(
+    app: AppHandle,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<tauri::ipc::Response> {
+    blocking(move || {
+        let bytes = app
+            .state::<Desktop>()
+            .repos
+            .get(&id)?
+            .revision_image_preview(&revision, &path)?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn repository_action(
     app: AppHandle,
     id: String,
@@ -423,6 +441,7 @@ pub fn run() {
             tracked_paths,
             path_history,
             repository_diff,
+            revision_image_preview,
             repository_action,
             workspace_tool,
             crate::terminal::terminal_open,

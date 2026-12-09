@@ -3,6 +3,7 @@ import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey } from './native-model';
+import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
 const iconPaths = {
@@ -1556,6 +1557,11 @@ const activeDiffSurface=()=>$('diff-window').hidden?$('diff-dock'):$('diff-windo
 const activeDiffKey=entry=>JSON.stringify([state.tab,state.tab==='log'?state.selectedHashes:state.entry,entry.side,entry.item[1]]);
 const diffScrollOffsets=()=>[...(activeDiffSurface()?.querySelectorAll('.code-pane')||[])].map(pane=>[pane.scrollLeft,pane.scrollTop]);
 let hunkBoundaryButton=null;
+const imagePreview = new ImagePreview(() => {
+  const template = document.createElement('template');
+  template.innerHTML = paneSplitter('compare');
+  return template.content.firstElementChild;
+}, updatePaneDividers);
 
 const diffCollapseLabel=(collapsed,floating)=>`${collapsed?'Expand':'Collapse'} ${floating?'floating diff':'diff'}`;
 function diffCollapseButton(collapsed,floating) {
@@ -1585,12 +1591,49 @@ function revealHunk(pane,index) {
 }
 
 let diffViewportObserver;
+function diffFileNav(path, position) {
+  const fileName = pathName(path);
+  return `<div class="file-nav" role="group" aria-label="File navigation">
+    <button type="button" class="btn diff-file-button" data-action="diff-files" aria-haspopup="menu" aria-expanded="false" aria-controls="popover"
+      aria-label="Diff file · ${esc(fileName)} · ${position}" title="${esc(path)}">
+      <span class="ellipsis">${esc(fileName)}</span><span class="diff-file-number">${position}</span>${icon('chevron','xs')}
+    </button></div>`;
+}
+
+function renderImageDiff(surface, entry, position, floating) {
+  const path = entry.item[1];
+  const collapsed = floating ? diffWindowCollapsed() : state.diffCollapsed;
+  const requested = state.file === path;
+  const preview = entry.revision && !collapsed ? imagePreview.show({
+    id: p().id, revision: entry.revision, parent: commit()?.parentOids?.[0], path
+  }, requested) : null;
+  if (!preview) imagePreview.clear();
+  const scale = imagePreview.scale;
+  const zoom = preview && requested ? `<div class="segment" role="group" aria-label="Image zoom">
+    <button type="button" data-action="image-scale:fit" aria-pressed="${scale === 'fit'}" title="Fit images to their panes">Fit</button>
+    <button type="button" data-action="image-scale:original" aria-pressed="${scale === 'original'}" title="Show images at their original size">100%</button></div>` : '';
+  const windowTools = floating ? '' : diffCollapseButton(collapsed, false) +
+    iconBtn('diff-window','popout','Open floating Diff') + iconBtn('diff-fullscreen','maximize','Open fullscreen Diff');
+  surface.dataset.layout = 'image';
+  surface.innerHTML = `${floating ? '' : paneSplitter('diff')}<div class="diff-bar" role="group" aria-label="Diff tools">
+    ${diffFileNav(path, position)}<div class="diff-options">${zoom}${windowTools}</div></div>`;
+  if (preview) {
+    preview.id = floating ? '' : 'diff-dock-columns';
+    surface.append(preview);
+  } else {
+    surface.insertAdjacentHTML('beforeend', `<div ${floating ? '' : 'id="diff-dock-columns" '}class="diff-columns image-columns">
+      ${collapsed ? '' : '<div class="image-message" role="status">Select one commit to preview images.</div>'}</div>`);
+  }
+  applyPaneLayout();
+  updatePaneDividers();
+}
+
 function renderDiff(offsets=[]) {
   diffViewportObserver?.disconnect();
   diffViewportObserver=null;
   const dock=$('diff-dock'), floating=!$('diff-window').hidden;
   const surface=activeDiffSurface();
-  if(!surface) return;
+  if(!surface) {imagePreview.clear();return;}
   if(activeMenu?.key==='diff-files') closeMenu();
   hunkBoundaryButton=null;
   const entries=diffEntries(), entry=selectedEntry(entries), fileIndex=entries.indexOf(entry);
@@ -1600,10 +1643,18 @@ function renderDiff(offsets=[]) {
   }
   if(floating) renderDiffWindowHeader(entry?.item[1]);
   if(!entry) {
+    imagePreview.clear();
+    delete surface.dataset.layout;
     surface.innerHTML=empty('diff',state.tab==='changes'?'Working tree is clean':'Select a file to view changes');
     return;
   }
-  const [kind,path]=entry.item, hunks=entry.hunks;
+  const [kind,path,added,removed]=entry.item, hunks=entry.hunks;
+  const position=`${fileIndex+1} / ${entries.length}`;
+  if (p().native && state.tab === 'log' && !added && !removed && /\.(?:png|jpe?g|webp)$/i.test(path)) {
+    renderImageDiff(surface, entry, position, floating);
+    return;
+  }
+  imagePreview.clear();
   const ready=prepareNativeDiff(entry);
   const key=activeDiffKey(entry);
   if(state.diffHunk.key!==key) state.diffHunk={key,index:0};
@@ -1612,14 +1663,8 @@ function renderDiff(offsets=[]) {
   const preferred=override||state.diffMode;
   const mode=preferred==='auto'?(surface.clientWidth>=860?'side':'unified'):preferred;
   surface.dataset.layout=mode;
-  const fileName=pathName(path), position=`${fileIndex+1} / ${entries.length}`;
   const segment=`<div class="segment" role="group" aria-label="Diff layout">${[['side','Split'],['unified','Unified']].map(([id,label])=>`<button type="button" data-action="diff-mode:${id}" aria-pressed="${mode===id}" class="${mode===id?'active':''}">${label}</button>`).join('')}</div>`;
-  const nav=`<div class="file-nav" role="group" aria-label="File navigation">
-    <button type="button" class="btn diff-file-button" data-action="diff-files" aria-haspopup="menu" aria-expanded="false" aria-controls="popover"
-      aria-label="Diff file · ${esc(fileName)} · ${position}" title="${esc(path)}">
-      <span class="ellipsis">${esc(fileName)}</span><span class="diff-file-number">${position}</span>${icon('chevron','xs')}
-    </button></div>
-    <div class="hunk-nav" role="group" aria-label="Hunk navigation">${iconBtn('hunk-prev','up',hunkNavLabel(-1,index,hunks.length,fileIndex,entries.length))}
+  const nav=`${diffFileNav(path, position)}<div class="hunk-nav" role="group" aria-label="Hunk navigation">${iconBtn('hunk-prev','up',hunkNavLabel(-1,index,hunks.length,fileIndex,entries.length))}
     <output class="diff-hunk-position" aria-label="Hunk position">${hunks.length&&index+1} / ${hunks.length}</output>
     ${iconBtn('hunk-next','down',hunkNavLabel(1,index,hunks.length,fileIndex,entries.length))}</div>`;
   const working=entry.side==='working';
@@ -1711,7 +1756,7 @@ function renderDiff(offsets=[]) {
 
 function navigateHunk(step,button,clickCount) {
   const surface=activeDiffSurface(), entries=diffEntries(), entry=selectedEntry(entries);
-  if(!surface||!entry) return;
+  if(!surface||!entry||surface.dataset.layout==='image') return;
   const count=entry.hunks.length;
   const index=state.diffHunk.index+step;
   const atBoundary=index<0||index>=count;
@@ -1798,6 +1843,7 @@ async function toggleDiffCollapse() {
   const surface=panel.hidden?$('diff-dock'):$('diff-window-header');
   const button=surface?.querySelector('[data-action="diff-collapse"]');
   if(!button) return;
+  const image = activeDiffSurface()?.dataset.layout === 'image';
   if(panel.hidden) setDockDiffCollapsed(!state.diffCollapsed);
   else {
     const collapsed=!diffWindowCollapsed();
@@ -1807,8 +1853,9 @@ async function toggleDiffCollapse() {
     setFloatingDiffCollapsed(collapsed);
     if(!collapsed) refreshAutoDiff();
   }
-  updatePaneDividers();
-  button.focus({preventScroll:true});
+  if (image) renderDiff();
+  else updatePaneDividers();
+  surface.querySelector('[data-action="diff-collapse"]')?.focus({preventScroll:true});
 }
 function openDiffWindow(forceSplit=false, focus=true) {
   if(!$('diff-dock')) switchView('log');
@@ -1859,7 +1906,10 @@ async function toggleDiffFullscreen(native=true) {
   const panel=$('diff-window');
   if(panel.hidden) return;
   if(diffWindowMaximized()) {await restoreDiffWindow();return;}
-  if(diffWindowCollapsed()) setFloatingDiffCollapsed(false);
+  if(diffWindowCollapsed()) {
+    setFloatingDiffCollapsed(false);
+    if ($('diff-window-content').dataset.layout === 'image') renderDiff();
+  }
   if(native&&document.fullscreenEnabled&&panel.requestFullscreen) {
     try {await panel.requestFullscreen();return;} catch { /* Use the available viewport when the host denies fullscreen. */ }
   }
@@ -2059,6 +2109,7 @@ function renderWorkspace(focusAction='') {
   if(!paneDrag?.isWindow) finishPaneDrag(false);
   const workspace=$('workspace'), model=p().native;
   const loading=model&&(!model.snapshot.version||(state.tab!=='log'&&!model.statusReady));
+  if (loading || state.tab !== 'log') imagePreview.clear();
   workspace.setAttribute('aria-busy',Boolean(loading&&!model.loadError));
   if(loading) {
     const message=model.loadError||(model.snapshot.version?'Loading repository status…':'Loading repository…');
@@ -4535,6 +4586,20 @@ function runAction(action,source,clickCount=0,modifiers) {
       return;
     }
     case 'hunk-prev':case 'hunk-next':navigateHunk(key==='hunk-prev'?-1:1,source,clickCount);return;
+    case 'image-preview': {
+      const entry = selectedEntry();
+      if (entry) selectFile('commit', entry.item[1]);
+      activeDiffSurface()?.querySelector('.diff-file-button')?.focus({preventScroll:true});
+      return;
+    }
+    case 'image-scale': {
+      if (value !== 'fit' && value !== 'original') return;
+      imagePreview.setScale(value);
+      for (const button of activeDiffSurface().querySelectorAll('[data-action^="image-scale:"]')) {
+        button.setAttribute('aria-pressed', button.dataset.action === action);
+      }
+      return;
+    }
     case 'diff-mode': {
       if($('diff-window').hidden) state.diffMode=value;
       else diffFloatingMode=value;
@@ -4984,7 +5049,7 @@ document.addEventListener('keydown',event=>{
 function refreshAutoDiff() {
   const surface=activeDiffSurface();
   const mode=$('diff-window').hidden?state.diffMode:diffFloatingMode||state.diffMode;
-  if(surface?.dataset.layout&&!surface.hidden&&mode==='auto'&&surface.dataset.layout!==(surface.clientWidth>=860?'side':'unified')) renderDiff();
+  if(surface?.dataset.layout&&surface.dataset.layout!=='image'&&!surface.hidden&&mode==='auto'&&surface.dataset.layout!==(surface.clientWidth>=860?'side':'unified')) renderDiff();
 }
 
 function syncDiffWindowViewport() {

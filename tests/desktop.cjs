@@ -1431,6 +1431,172 @@ async function run() {
       console.log('PASS optional ConPTY terminal input, output and session close');
     }
 
+    async function verifyImageDiff() {
+      diagnostics = () => evaluate(`JSON.stringify({
+        dock: document.querySelector('#diff-dock')?.innerText,
+        floating: document.querySelector('#diff-window-content')?.innerText,
+        files: document.querySelector('#commit-files')?.innerText,
+        requests: window.imagePreviewQA?.requests
+      })`);
+      const imageRepo = path.join(base, 'image-preview');
+      fs.mkdirSync(imageRepo);
+      git(imageRepo, 'init', '-b', 'main');
+      git(imageRepo, 'config', 'commit.gpgsign', 'false');
+      const raster = async (mime, width, height, fill) => {
+        const url = await evaluate(`(() => {
+          const canvas = document.createElement('canvas');
+          canvas.width = ${width}; canvas.height = ${height};
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = ${JSON.stringify(fill)};
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL(${JSON.stringify(mime)});
+        })()`);
+        assert.ok(url.startsWith('data:' + mime + ';base64,'));
+        return Buffer.from(url.split(',')[1], 'base64');
+      };
+      const oldImage = await raster('image/png', 2, 3, '#f02314');
+      const newImage = await raster('image/png', 4, 2, '#1450f0');
+      const webp = await raster('image/webp', 2, 4, 'rgba(55, 80, 195, 0.5)');
+      const jpeg = await raster('image/jpeg', 3, 2, '#0af03c');
+      const put = (file, bytes) => fs.writeFileSync(path.join(imageRepo, file), bytes);
+      put('a-changed.PNG', oldImage);
+      put('remove.webp', webp);
+      put('rename-from.png', oldImage);
+      put('text.png', 'beginning\nbefore text\n');
+      git(imageRepo, 'add', '.');
+      git(imageRepo, 'commit', '-m', 'Image baseline');
+      const before = git(imageRepo, 'rev-parse', 'HEAD').trim();
+      put('a-changed.PNG', newImage);
+      fs.unlinkSync(path.join(imageRepo, 'remove.webp'));
+      fs.renameSync(path.join(imageRepo, 'rename-from.png'), path.join(imageRepo, 'rename-to.png'));
+      put('added.jpeg', jpeg);
+      put('damaged.png', newImage.subarray(0, 33));
+      put('text.png', 'beginning\nafter text\n');
+      const tooManyPixels = Buffer.from(newImage);
+      tooManyPixels.writeUInt32BE(4096, 16);
+      tooManyPixels.writeUInt32BE(4096, 20);
+      put('too-many-pixels.png', tooManyPixels);
+      git(imageRepo, 'add', '.');
+      git(imageRepo, 'commit', '-m', 'Image preview fixture');
+      const after = git(imageRepo, 'rev-parse', 'HEAD').trim();
+
+      // Hold an IPC response when testing rapid selection without changing the native command.
+      await evaluate(`(() => {
+        window.imagePreviewQA = { fetch: window.fetch, requests: [], hold: false };
+        window.fetch = (input, options) => {
+          const qa = window.imagePreviewQA;
+          const result = qa.fetch.call(window, input, options);
+          if (!String(input).endsWith('/revision_image_preview')) return result;
+          qa.requests.push(JSON.parse(options.body).path);
+          if (!qa.hold) return result;
+          qa.hold = false;
+          return new Promise(resolve => { qa.release = () => resolve(result); });
+        };
+      })()`);
+      await click('.brand');
+      await click('#popover ' + actionSelector('path'));
+      await evaluate(`document.querySelector('#operation-form [name=path]').value = ${JSON.stringify(imageRepo)}`);
+      await click('#dialog button[type=submit]');
+      await waitText('#log-rows', 'Image preview fixture');
+      const dock = '#diff-dock';
+      const floating = '#diff-window-content';
+      const pane = (surface, label) => `${surface} .image-pane[aria-label="${label} image"]`;
+      const requestList = () => evaluate('window.imagePreviewQA.requests');
+      const file = name => '#commit-files ' + actionSelector('file:commit:' + name);
+      const size = async (surface, label, width, height) => {
+        const selector = pane(surface, label) + ' canvas';
+        await until(() => evaluate(`(() => {
+          const canvas = document.querySelector(${JSON.stringify(selector)});
+          return canvas?.width === ${width} && canvas?.height === ${height} && canvas.getClientRects().length;
+        })()`), `${label} ${width}×${height} preview in ${surface}`);
+      };
+      const pixel = (surface, label) => evaluate(`(() => {
+        const source = document.querySelector(${JSON.stringify(pane(surface, label) + ' canvas')});
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(source, 0, 0);
+        return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+      })()`);
+      await waitText(`${dock} .image-columns`, 'Preview image');
+      assert.deepEqual(await requestList(), []);
+      await click(actionSelector('commit:' + before));
+      await waitText(`${dock} .image-columns`, 'Preview image');
+      await click(actionSelector('commit:' + after));
+      await waitText(`${dock} .image-columns`, 'Preview image');
+      assert.deepEqual(await requestList(), []);
+
+      await click(`${dock} ${actionSelector('image-preview')}`);
+      await size(dock, 'Before', 2, 3);
+      await size(dock, 'After', 4, 2);
+      assert.deepEqual(await pixel(dock, 'Before'), [240, 35, 20, 255]);
+      assert.deepEqual(await pixel(dock, 'After'), [20, 80, 240, 255]);
+      await waitText(pane(dock, 'Before') + ' .image-caption', before.slice(0, 8));
+      await waitText(pane(dock, 'After') + ' .image-caption', after.slice(0, 8));
+      assert.equal(await evaluate('document.querySelector("#diff-dock .hunk-nav")'), null);
+      await click(`${dock} ${actionSelector('image-scale:original')}`);
+      assert.equal(await evaluate('document.querySelector("#diff-dock .image-columns").dataset.imageScale'), 'original');
+      await click(`${dock} ${actionSelector('image-scale:fit')}`);
+      const dividerWidth = () => evaluate('Number(document.querySelector("#diff-dock [data-pane-drag=compare]").getAttribute("aria-valuenow"))');
+      const split = await dividerWidth();
+      await evaluate('document.querySelector("#diff-dock [data-pane-drag=compare]").focus()');
+      for (const type of ['keyDown', 'keyUp']) {
+        await call('Input.dispatchKeyEvent', {type, key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
+      }
+      assert.ok(await dividerWidth() > split);
+      await click(`${dock} ${actionSelector('diff-window')}`);
+      await size(floating, 'After', 4, 2);
+      await click('#diff-window-header ' + actionSelector('diff-fullscreen'));
+      await until(() => evaluate('document.fullscreenElement?.id === "diff-window" || document.querySelector("#diff-window").classList.contains("window-maximized")'), 'image fullscreen');
+      await size(floating, 'Before', 2, 3);
+      await until(() => evaluate('document.querySelector("#diff-window-header [data-action=diff-fullscreen]").title === "Restore floating window"'), 'fullscreen controls updated');
+      await activate('#diff-window-header ' + actionSelector('diff-fullscreen'));
+      await until(() => evaluate('!document.fullscreenElement && !document.querySelector("#diff-window").classList.contains("window-maximized")'), 'restored image Diff');
+      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      await size(dock, 'After', 4, 2);
+      assert.deepEqual(await requestList(), ['a-changed.PNG']);
+      await click(`${dock} ${actionSelector('diff-collapse')}`);
+      assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
+      await click(`${dock} ${actionSelector('diff-collapse')}`);
+      await size(dock, 'After', 4, 2);
+      console.log('PASS image previews load on selection and survive resizable, floating, and fullscreen Diff');
+
+      await click(file('added.jpeg'));
+      await size(dock, 'After', 3, 2);
+      await waitText(pane(dock, 'Before'), 'File does not exist');
+      await click(file('remove.webp'));
+      await size(dock, 'Before', 2, 4);
+      assert.equal((await pixel(dock, 'Before'))[3], 128);
+      await waitText(pane(dock, 'After'), 'File does not exist');
+      await click(file('rename-to.png'));
+      await waitText(pane(dock, 'Before') + ' .image-source', 'rename-from.png');
+      await size(dock, 'Before', 2, 3);
+      await size(dock, 'After', 2, 3);
+      await click(file('damaged.png'));
+      await waitText(pane(dock, 'After'), 'Could not decode this image');
+      await click(file('too-many-pixels.png'));
+      await waitText(pane(dock, 'After'), 'preview dimensions limit');
+
+      await evaluate('window.imagePreviewQA.hold = true');
+      await click(file('a-changed.PNG'));
+      await until(() => evaluate('Boolean(window.imagePreviewQA.release)'), 'held image IPC');
+      await evaluate(`(() => {
+        for (const selector of ${JSON.stringify([file('added.jpeg'), file('remove.webp')])}) {
+          document.querySelector(selector).click();
+        }
+        window.imagePreviewQA.release();
+      })()`);
+      await size(dock, 'Before', 2, 4);
+      await waitText(pane(dock, 'After'), 'File does not exist');
+      assert.deepEqual((await requestList()).slice(-2), ['a-changed.PNG', 'remove.webp']);
+      await click(file('text.png'));
+      await waitText(`${dock} .diff-columns`, 'after text');
+      assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
+      assert.equal((await requestList()).includes('text.png'), false);
+      await evaluate('window.fetch = window.imagePreviewQA.fetch; delete window.imagePreviewQA');
+      console.log('PASS PNG pixels, JPEG addition, WebP transparency and deletion, rename, bounds, stale requests, and text Diff');
+    }
+    await verifyImageDiff();
     assert.deepEqual(exceptions, []);
     if (process.platform === 'win32' && interactive) {
       execFileSync('powershell.exe', [

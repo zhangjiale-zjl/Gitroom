@@ -97,6 +97,14 @@ impl Workspace {
         self.read(version, |reader| reader.diff(side, revision, path))
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub fn revision_image_preview(&self, revision: &str, path: &str) -> Result<Vec<u8>> {
+        commands::validate_path(path)?;
+        // Commit objects are immutable and can be read independently of working-tree status.
+        let git = git2::Repository::open(&self.workdir).map_err(|error| error.to_string())?;
+        crate::image_preview::revision_preview(&git, revision, path)
+    }
+
     fn read<R>(&self, version: u64, f: impl FnOnce(&Reader) -> Result<R>) -> Result<R> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         if version != self.version() {
