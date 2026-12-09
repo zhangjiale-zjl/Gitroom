@@ -122,36 +122,34 @@ async function run() {
   child.on('error', (error) => {
     stderr += error.message;
   });
-  let socket, diagnostics, passed = false;
-  try {
-    const target = await until(async () => {
-      if (child.exitCode !== null) throw new Error('App exited ' + child.exitCode + '\n' + stderr);
-      try {
-        const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-        return targets.find((tab) => tab.type === 'page' && tab.url.includes('tauri.localhost'));
-      } catch {
-        return null;
-      }
-    }, 'WebView2 target');
-    socket = new WebSocket(target.webSocketDebuggerUrl);
+  const sockets = new Set();
+  const exceptions = [];
+  let diagnostics, passed = false;
+  const targets = async () => (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+
+  async function connect(target) {
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    sockets.add(socket);
     await new Promise((resolve, reject) => {
       socket.addEventListener('open', resolve, { once: true });
       socket.addEventListener('error', reject, { once: true });
     });
     let id = 0;
     const requests = new Map();
-    const exceptions = [];
-    socket.addEventListener('message', (message) => {
+    socket.addEventListener('close', () => {
+      sockets.delete(socket);
+      for (const request of requests.values()) request.reject(Error('WebView2 target closed'));
+      requests.clear();
+    });
+    socket.addEventListener('message', message => {
       const data = JSON.parse(message.data);
       if (data.method === 'Runtime.exceptionThrown')
-        exceptions.push(
-          data.params.exceptionDetails.exception?.description || data.params.exceptionDetails.text,
-        );
-      if (data.id) {
-        const entry = requests.get(data.id);
-        requests.delete(data.id);
-        entry && (data.error ? entry.reject(Error(data.error.message)) : entry.resolve(data.result));
-      }
+        exceptions.push(data.params.exceptionDetails.exception?.description || data.params.exceptionDetails.text);
+      const entry = requests.get(data.id);
+      if (!entry) return;
+      requests.delete(data.id);
+      if (data.error) entry.reject(Error(data.error.message));
+      else entry.resolve(data.result);
     });
     function call(method, params = {}) {
       const request = ++id;
@@ -162,11 +160,7 @@ async function run() {
     }
     await call('Runtime.enable');
     async function evaluate(expression) {
-      const response = await call('Runtime.evaluate', {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-      });
+      const response = await call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
       if (response.exceptionDetails)
         throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
       return response.result.value;
@@ -180,11 +174,13 @@ async function run() {
       })()`), selector);
     }
     async function pointerPosition(selector) {
-      const point = await until(() => evaluate(
-        '(()=>{const node=document.querySelector(' +
-          JSON.stringify(selector) +
-          ');if(!node||node.disabled||!node.getClientRects().length)return null;node.scrollIntoView({block:"nearest"});const r=node.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()',
-      ),selector);
+      const point = await until(() => evaluate(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node || node.disabled || !node.getClientRects().length) return null;
+        node.scrollIntoView({block:'nearest'});
+        const r = node.getBoundingClientRect();
+        return [r.x+r.width/2,r.y+r.height/2];
+      })()`), selector);
       assert.ok(point, selector);
       return point;
     }
@@ -197,29 +193,30 @@ async function run() {
       for (let clickCount = 1; clickCount <= count; clickCount++) {
         for (const type of ['mousePressed', 'mouseReleased']) {
           await call('Input.dispatchMouseEvent', {
-            type,
-            x,
-            y,
-            button,
+            type, x, y, button, clickCount, modifiers,
             buttons: type === 'mousePressed' ? (button === 'right' ? 2 : 1) : 0,
-            clickCount,
-            modifiers,
           });
         }
       }
     }
-    const waitText = (selector, text) =>
-      until(
-        () =>
-          evaluate(
-            'document.querySelector(' +
-              JSON.stringify(selector) +
-              ')?.textContent.includes(' +
-              JSON.stringify(text) +
-              ')',
-          ),
-        text,
-      );
+    const waitText = (selector, text) => until(() => evaluate(
+      `document.querySelector(${JSON.stringify(selector)})?.textContent.includes(${JSON.stringify(text)})`,
+    ), text);
+    return {call,evaluate,activate,pointerPosition,movePointer,click,waitText};
+  }
+
+  try {
+    const target = await until(async () => {
+      if (child.exitCode !== null) throw new Error('App exited ' + child.exitCode + '\n' + stderr);
+      try {
+        const opened = await targets();
+        return opened.find(tab => tab.type === 'page' && tab.url.includes('tauri.localhost') && !tab.url.includes('/diff-window.html'));
+      } catch {
+        return null;
+      }
+    }, 'WebView2 target');
+    const main = await connect(target);
+    const {call,evaluate,activate,pointerPosition,movePointer,click,waitText} = main;
     const prefs = path.join(appData, 'workspaces.json');
     const demoIds = ['relay', 'orbit', 'fjord'];
     const readPrefs = () => JSON.parse(fs.readFileSync(prefs, 'utf8')).state;
@@ -1561,11 +1558,15 @@ async function run() {
 
       // Hold an IPC response when testing rapid selection without changing the native command.
       await evaluate(`(() => {
-        window.imagePreviewQA = { fetch: window.fetch, requests: [], localRequests: [], stashRequests: [], hold: false };
+        window.imagePreviewQA = { fetch: window.fetch, requests: [], localRequests: [], stashRequests: [], dragRequests: [], hold: false };
         window.fetch = (input, options) => {
           const qa = window.imagePreviewQA;
+          const command = decodeURIComponent(String(input).split('/').at(-1));
+          if (qa.captureDrag && command === 'plugin:window|start_dragging') {
+            qa.dragRequests.push(JSON.parse(options.body).label);
+            return Promise.resolve(new Response('null',{headers:{'content-type':'application/json','Tauri-Response':'ok'}}));
+          }
           const result = qa.fetch.call(window, input, options);
-          const command = String(input).split('/').at(-1);
           if (command !== 'revision_image_preview' && command !== 'local_image_preview') return result;
           const request = JSON.parse(options.body);
           if (command === 'local_image_preview') qa.localRequests.push(request);
@@ -1586,13 +1587,29 @@ async function run() {
       const pane = (surface, label) => `${surface} .image-pane[aria-label="${label} image"]`;
       const requestList = () => evaluate('window.imagePreviewQA.requests');
       const file = name => '#commit-files ' + actionSelector('file:commit:' + name);
-      const size = async (surface, label, width, height) => {
+      const size = async (surface, label, width, height, client = main) => {
         const selector = pane(surface, label) + ' canvas';
-        await until(() => evaluate(`(() => {
+        await until(() => client.evaluate(`(() => {
           const canvas = document.querySelector(${JSON.stringify(selector)});
           return canvas?.width === ${width} && canvas?.height === ${height} && canvas.getClientRects().length;
         })()`), `${label} ${width}×${height} preview in ${surface}`);
       };
+      const openPopup = async (action = 'diff-window') => {
+        const existing = new Set((await targets()).map(item=>item.id));
+        await click(`${dock} ${actionSelector(action)}`);
+        const target = await until(async () => (await targets()).find(tab =>
+          tab.type==='page' && tab.url.includes('/diff-window.html?instance=') && !existing.has(tab.id)), 'independent Diff WebView');
+        const view = await connect(target);
+        if (!interactive) await view.call('Emulation.setFocusEmulationEnabled',{enabled:true});
+        await view.waitText('#diff-window:not([hidden]) .diff-window-header','Diff');
+        const label = await view.evaluate('window.__TAURI_INTERNALS__.metadata.currentWindow.label');
+        assert.match(label,/^diff-preview-\d+$/);
+        assert.equal(await evaluate('document.querySelector("#diff-window").hidden'),true);
+        return {...view,label,target};
+      };
+      const windowCommand = (view, command) => evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify('plugin:window|'+command)},
+        {label:${JSON.stringify(view.label)}})`);
+      const assertClosed = view => until(async () => !(await targets()).some(tab=>tab.id===view.target.id),'native Diff window closed');
       const pixel = (surface, label) => evaluate(`(() => {
         const source = document.querySelector(${JSON.stringify(pane(surface, label) + ' canvas')});
         const canvas = document.createElement('canvas');
@@ -1627,22 +1644,55 @@ async function run() {
         await call('Input.dispatchKeyEvent', {type, key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
       }
       assert.ok(await dividerWidth() > split);
-      await click(`${dock} ${actionSelector('diff-window')}`);
-      await size(floating, 'After', 4, 2);
-      await click('#diff-window-header ' + actionSelector('diff-fullscreen'));
-      await until(() => evaluate('document.fullscreenElement?.id === "diff-window" || document.querySelector("#diff-window").classList.contains("window-maximized")'), 'image fullscreen');
-      await size(floating, 'Before', 2, 3);
-      await until(() => evaluate('document.querySelector("#diff-window-header [data-action=diff-fullscreen]").title === "Restore floating window"'), 'fullscreen controls updated');
-      await activate('#diff-window-header ' + actionSelector('diff-fullscreen'));
-      await until(() => evaluate('!document.fullscreenElement && !document.querySelector("#diff-window").classList.contains("window-maximized")'), 'restored image Diff');
-      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      const logPopup = await openPopup();
+      await size(floating, 'After', 4, 2, logPopup);
+      assert.equal(await logPopup.evaluate('getComputedStyle(document.querySelector("#diff-window-header")).cursor'),'default');
+      await evaluate('window.imagePreviewQA.captureDrag = true');
+      await logPopup.click('#diff-window-header');
+      await until(() => evaluate(`window.imagePreviewQA.dragRequests.includes(${JSON.stringify(logPopup.label)})`), 'title starts the native window move');
+      await evaluate('window.imagePreviewQA.captureDrag = false');
+      if (process.platform === 'win32') {
+        console.log(execFileSync('powershell.exe',[
+          '-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(__dirname,'diff-window-position.ps1'),
+          '-GitroomPid',String(child.pid),
+        ],{encoding:'utf8',windowsHide:true,timeout:15000}).trim());
+      }
+      const fullscreen = '#diff-window-header ' + actionSelector('diff-fullscreen');
+      await logPopup.activate(fullscreen);
+      await until(() => windowCommand(logPopup,'is_fullscreen'),'native image fullscreen');
+      await size(floating, 'Before', 2, 3, logPopup);
+      await until(() => logPopup.evaluate('document.querySelector("#diff-window-header [data-action=diff-fullscreen]").title === "Restore floating window"'), 'fullscreen controls updated');
+      await logPopup.activate(fullscreen);
+      await until(async () => !(await windowCommand(logPopup,'is_fullscreen')), 'restored native image Diff');
+      await logPopup.activate('#diff-window-header ' + actionSelector('diff-close-window'));
+      await assertClosed(logPopup);
       await size(dock, 'After', 4, 2);
       assert.deepEqual(await requestList(), ['a-changed.PNG']);
       await click(`${dock} ${actionSelector('diff-collapse')}`);
       assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
       await click(`${dock} ${actionSelector('diff-collapse')}`);
       await size(dock, 'After', 4, 2);
-      console.log('PASS image previews load on selection and survive resizable, floating, and fullscreen Diff');
+
+      const filePopup = await openPopup('diff-fullscreen');
+      await until(() => windowCommand(filePopup,'is_fullscreen'),'detached fullscreen directly from the dock');
+      await filePopup.activate(fullscreen);
+      await until(async () => !(await windowCommand(filePopup,'is_fullscreen')), 'restore before choosing a file');
+      await filePopup.click(`${floating} ${actionSelector('diff-files')}`);
+      await filePopup.click('#popover [title="text.png"]');
+      await filePopup.waitText(`${floating} .diff-columns`,'after text');
+      await filePopup.click(`${floating} ${actionSelector('diff-mode:side')}`);
+      assert.equal(await filePopup.evaluate('document.querySelectorAll("#diff-window-content .code-pane").length'),2);
+      const popupDivider = () => filePopup.evaluate('Number(document.querySelector("#diff-window-content [data-pane-drag=compare]").getAttribute("aria-valuenow"))');
+      const beforeResize = await popupDivider();
+      await filePopup.evaluate('document.querySelector("#diff-window-content [data-pane-drag=compare]").focus()');
+      for (const type of ['keyDown','keyUp']) {
+        await filePopup.call('Input.dispatchKeyEvent',{type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+      }
+      assert.ok(await popupDivider() > beforeResize);
+      await windowCommand(filePopup,'close');
+      await assertClosed(filePopup);
+      await waitText(`${dock} .diff-columns`,'after text');
+      console.log('PASS native Diff file picker, text panes, default drag pointer, fullscreen and redocking');
 
       await click(file('added.jpeg'));
       await size(dock, 'After', 3, 2);
@@ -1720,9 +1770,13 @@ async function run() {
       put(changedImage, refreshedImage);
       await size(dock, 'After', ...refreshedSize);
       assert.ok((await localRequests()).at(-1).version > workingVersion);
-      await click(`${dock} ${actionSelector('diff-window')}`);
-      await size(floating, 'After', ...refreshedSize);
-      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      const changesPopup = await openPopup();
+      await size(floating, 'After', ...refreshedSize, changesPopup);
+      await changesPopup.click(`${floating} ${actionSelector('discard')}`);
+      await changesPopup.waitText('#dialog[open]','Discard changes');
+      await changesPopup.click('#dialog ' + actionSelector('close-dialog'));
+      await changesPopup.activate('#diff-window-header ' + actionSelector('diff-close-window'));
+      await assertClosed(changesPopup);
       await size(dock, 'After', ...refreshedSize);
 
       await click(localFile('working', removedImage));
@@ -1769,17 +1823,33 @@ async function run() {
       await click(savedFile(untrackedImage));
       await size(dock, 'After', 3, 2);
       await waitText(pane(dock, 'Before'), 'File does not exist');
-      await click(`${dock} ${actionSelector('diff-window')}`);
-      await size(floating, 'After', 3, 2);
-      await click(`${floating} ${actionSelector('image-scale:original')}`);
-      assert.equal(await evaluate('document.querySelector("#diff-window-content .image-columns").dataset.imageScale'), 'original');
-      await click('#diff-window-header ' + actionSelector('diff-close-window'));
+      const stashPopup = await openPopup();
+      await size(floating, 'After', 3, 2, stashPopup);
+      const collapse = '#diff-window-header ' + actionSelector('diff-collapse');
+      const expandedHeight = await stashPopup.evaluate('innerHeight');
+      await stashPopup.activate(collapse);
+      await until(() => stashPopup.evaluate('document.querySelector("#diff-window-content").hidden && innerHeight <= document.querySelector("#diff-window-header").offsetHeight + 1'), 'native Diff collapsed to its title bar');
+      await stashPopup.activate(collapse);
+      await size(floating, 'After', 3, 2, stashPopup);
+      await until(() => stashPopup.evaluate(`Math.abs(innerHeight - ${expandedHeight}) <= 2`), 'native Diff restored its height');
+      await stashPopup.click(`${floating} ${actionSelector('image-scale:original')}`);
+      assert.equal(await stashPopup.evaluate('document.querySelector("#diff-window-content .image-columns").dataset.imageScale'), 'original');
+      const closePreferences = path.join(appData,'window-close.json');
+      const previousClose = fs.existsSync(closePreferences) ? fs.readFileSync(closePreferences) : null;
+      fs.writeFileSync(closePreferences,JSON.stringify({action:'background',remember:true}));
+      await windowCommand({label:'main'},'close');
+      await assertClosed(stashPopup);
+      assert.equal(await windowCommand({label:'main'},'is_visible'),false);
+      await windowCommand({label:'main'},'show');
+      if (previousClose) fs.writeFileSync(closePreferences,previousClose);
+      else fs.unlinkSync(closePreferences);
+      await size(dock, 'After', 3, 2);
       await click(savedFile('stash-note.txt'));
       await waitText(`${dock} .diff-columns`, 'untracked text saved with images');
       assert.equal(await evaluate('document.querySelectorAll(".image-canvas").length'), 0);
       assert.equal((await stashRequests()).some(({path}) => path === 'stash-note.txt'), false);
       await evaluate('window.fetch = window.imagePreviewQA.fetch; delete window.imagePreviewQA');
-      console.log('PASS Stashes uses the saved base and working snapshot, includes untracked images, and preserves text Diff');
+      console.log('PASS Stashes image Diff restores its height, redocks from the tray, and preserves text Diff');
     }
     await verifyImageDiff();
 
@@ -1875,7 +1945,7 @@ async function run() {
     if (diagnostics) console.error(await diagnostics());
     throw error;
   } finally {
-    socket?.close();
+    for (const socket of sockets) socket.close();
     const ended = child.exitCode === null && child.signalCode === null
       ? new Promise(resolve => child.once('exit',resolve)) : Promise.resolve();
     child.kill();

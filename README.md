@@ -26,6 +26,8 @@ Log 右侧的 **Changed files** 默认按目录分组。点击文件夹按钮可
 
 在 **Log → Changed files**、**Changes** 或 **Stashes** 选择 PNG、JPEG 或 WebP 图片，可在停靠、浮动或全屏 Diff 中并排查看。**Changes** 的 **Staged** 对比 HEAD 与暂存区，**Unstaged** 对比暂存区与工作树。**Stashes** 对比 stash 的基准提交与保存内容，包含 stash 中的未跟踪图片。两侧支持 **Fit** 和 **100%**，新增或删除的图片只显示存在的一侧。预览按需读取，每侧最多 8 MiB、8,388,608 像素，单边最长 8192 像素。
 
+桌面版 Diff 工具栏的 **Open floating Diff** 会打开独立窗口。拖动标题栏可移出主窗口或拖到其他显示器，关闭浮窗后回到停靠 Diff。浮窗内也可切换文件、缩放图片和全屏。
+
 **Changes**、**Changed files**、**Stashes** 和分支文件对比的目录行在右侧显示该目录及其子目录内所有文件的增删行数。折叠目录时也会显示汇总。**Changes** 按暂存区和工作区分别统计。
 
 在 **Stashes** 中，上下拖动文件列表与 Diff 之间的分隔线可调整两边的高度。聚焦分隔线后也可用上下方向键调整。高度按项目保存。

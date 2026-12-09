@@ -452,7 +452,10 @@ pub fn run() {
         .manage(Desktop::default())
         .manage(crate::terminal::Sessions::default())
         .plugin(tauri_plugin_dialog::init())
-        .setup(crate::window_close::native::setup)
+        .setup(|app| {
+            crate::diff_window::create_main(app)?;
+            crate::window_close::native::setup(app)
+        })
         .invoke_handler(tauri::generate_handler![
             open_repository,
             open_repository_folder,

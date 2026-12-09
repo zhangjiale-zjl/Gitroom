@@ -121,6 +121,12 @@ pub(crate) mod native {
         }
     }
 
+    fn hide_main(window: &WebviewWindow) -> tauri::Result<()> {
+        window.hide()?;
+        crate::diff_window::close_all(window.app_handle());
+        Ok(())
+    }
+
     fn ensure_tray(app: &AppHandle) -> Result<(), String> {
         if app.tray_by_id(TRAY_ID).is_some() {
             return Ok(());
@@ -239,8 +245,7 @@ pub(crate) mod native {
             }
             if closing {
                 match preferences.action {
-                    CloseAction::Background => window
-                        .hide()
+                    CloseAction::Background => hide_main(&window)
                         .map_err(|err| format!("Could not hide the window. {err}"))?,
                     CloseAction::Quit => window.app_handle().exit(0),
                 }
@@ -278,7 +283,7 @@ pub(crate) mod native {
             }
             api.prevent_close();
             let error = if automatic == Some(CloseAction::Background) {
-                match ensure_tray(app).and_then(|_| window.hide().map_err(|err| err.to_string())) {
+                match ensure_tray(app).and_then(|_| hide_main(&window).map_err(|err| err.to_string())) {
                     Ok(()) => return,
                     Err(reason) => Some(format!("Could not run in the background. {reason}")),
                 }

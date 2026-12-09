@@ -1,4 +1,7 @@
 import { native } from './native';
+import { TauriEvent } from '@tauri-apps/api/event';
+import { LogicalSize } from '@tauri-apps/api/window';
+import { openDetachedDiff } from './detached-diff';
 import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
@@ -57,7 +60,11 @@ const iconPaths = {
 };
 const icon = (name, size = '') => `<svg aria-hidden="true" class="icon ${size}" viewBox="0 0 24 24">${iconPaths[name] || iconPaths.commit}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
-const $ = id => document.getElementById(id);
+let detachedDiff, openingDiff;
+const $ = id => detachedDiff?.document.getElementById(id) ?? document.getElementById(id);
+const workspaceNodes = selector => detachedDiff ? [...document.querySelectorAll(selector),
+  ...detachedDiff.document.querySelectorAll(selector)] : document.querySelectorAll(selector);
+const workspaceFocus = () => detachedDiff?.document.hasFocus() ? detachedDiff.document.activeElement : document.activeElement;
 const iconBtn = (id, glyph, title, extra = '', disabled = false) => `<button type="button" class="icon-btn ${extra}" data-action="${esc(id)}" title="${esc(title)}" aria-label="${esc(title)}"${disabled?' disabled':''}>${icon(glyph,'sm')}</button>`;
 const directoryButtons=(action,{expand,collapse}={})=>`<div class="directory-buttons" role="group" aria-label="Directory actions">
   ${iconBtn(action+':expand','expandDirectories','Expand all directories','',!expand)}
@@ -66,7 +73,7 @@ const directoryButtons=(action,{expand,collapse}={})=>`<div class="directory-but
 function updateDirectoryButtons(toolbar,{expand,collapse}) {
   if(!toolbar) return;
   const [open,close]=toolbar.querySelectorAll('button');
-  const focused=document.activeElement;
+  const focused=workspaceFocus();
   open.disabled=!expand;close.disabled=!collapse;
   if(focused===open&&!expand&&collapse) close.focus({preventScroll:true});
   if(focused===close&&!collapse&&expand) open.focus({preventScroll:true});
@@ -1284,7 +1291,7 @@ function applyPaneLayout(priority='') {
     savedFiles.style.setProperty('--saved-files-limit',max+'px');
   }
   $('console-drawer').style.setProperty('--console-height',(projectConsoleHeight()||220)+'px');
-  document.querySelectorAll('.diff-columns').forEach(grid=>grid.style.setProperty('--panel-compare',`${clampSize(prefs.compare??.5,.18,.82)*100}%`));
+  workspaceNodes('.diff-columns').forEach(grid=>grid.style.setProperty('--panel-compare',`${clampSize(prefs.compare??.5,.18,.82)*100}%`));
 }
 function paneMeasure(key,handle) {
   const workspace=$('workspace');
@@ -1318,7 +1325,7 @@ function paneMeasure(key,handle) {
   return {value:grid.firstElementChild.offsetWidth,min:grid.clientWidth*.18,max:grid.clientWidth*.82,span:grid.clientWidth};
 }
 function updatePaneDividers() {
-  document.querySelectorAll('.pane-splitter').forEach(handle=>{
+  workspaceNodes('.pane-splitter').forEach(handle=>{
     if(!handle.getClientRects().length) return;
     const {value,min,max}=paneMeasure(handle.dataset.paneDrag,handle);
     handle.setAttribute('aria-valuemin',Math.round(min));
@@ -1814,9 +1821,15 @@ function navigateHunk(step,button,clickCount) {
 }
 
 let diffFloatingMode=null;
+const minimumDiffWidth = 445;
+const minimumDiffHeight = 245;
+const defaultDiffWidth = 1050;
+const defaultDiffHeight = 620;
+const diffResizeModeDelay = 60;
 
 function diffWindowMaximized() {
   const panel=$('diff-window');
+  if (detachedDiff) return detachedDiff.fullscreen || detachedDiff.maximized;
   return document.fullscreenElement===panel||panel.classList.contains('window-maximized');
 }
 const diffWindowCollapsed=()=>$('diff-window').classList.contains('is-collapsed');
@@ -1841,8 +1854,8 @@ function renderDiffWindowHeader(path) {
 function setDiffWindowBounds(rect,anchor) {
   const panel=$('diff-window');
   const margin=10,maxWidth=innerWidth-2*margin,maxHeight=innerHeight-2*margin;
-  const width=clampSize(rect?.width??Math.min(1050,innerWidth*.84),Math.min(445,maxWidth),maxWidth);
-  const height=clampSize(rect?.height??Math.min(620,innerHeight*.72),Math.min(245,maxHeight),maxHeight);
+  const width=clampSize(rect?.width??Math.min(defaultDiffWidth,innerWidth*.84),Math.min(minimumDiffWidth,maxWidth),maxWidth);
+  const height=clampSize(rect?.height??Math.min(defaultDiffHeight,innerHeight*.72),Math.min(minimumDiffHeight,maxHeight),maxHeight);
   const visibleHeight=diffWindowCollapsed()?panel.offsetHeight:height;
   const x=clampSize(anchor?anchor.x-width*anchor.ratio:rect?.x??(innerWidth-width)/2,margin,innerWidth-width-margin);
   const y=clampSize(anchor?anchor.y-anchor.offsetY:rect?.y??(innerHeight-height)/2,margin,innerHeight-visibleHeight-margin);
@@ -1858,9 +1871,26 @@ function setDockDiffCollapsed(collapsed) {
 }
 function setFloatingDiffCollapsed(collapsed) {
   const panel=$('diff-window');
+  const changed = diffWindowCollapsed() !== collapsed;
   panel.classList.toggle('is-collapsed',collapsed);
   $('diff-window-content').hidden=collapsed;
   updateDiffCollapseButton($('diff-window-header'),collapsed,true);
+  if (detachedDiff) {
+    const session = detachedDiff;
+    if (!changed) return session.geometry;
+    const header = $('diff-window-header');
+    session.geometry = session.geometry.then(async () => {
+      if (detachedDiff !== session) return;
+      if (collapsed) session.expandedHeight = session.view.innerHeight;
+      const height = collapsed ? header.offsetHeight : session.expandedHeight;
+      await session.handle.setMinSize(new LogicalSize(minimumDiffWidth,collapsed ? height : minimumDiffHeight));
+      await session.handle.setSize(new LogicalSize(session.view.innerWidth,height));
+      await session.handle.setResizable(!collapsed);
+    }).catch(error => {
+      if (detachedDiff === session) toast(String(error));
+    });
+    return session.geometry;
+  }
   if(!panel.hidden) setDiffWindowBounds(diffWindowBounds);
 }
 async function toggleDiffCollapse() {
@@ -1875,13 +1905,115 @@ async function toggleDiffCollapse() {
     if(collapsed&&diffWindowMaximized()) {
       if(!await restoreDiffWindow()||panel.hidden) return;
     }
-    setFloatingDiffCollapsed(collapsed);
+    await setFloatingDiffCollapsed(collapsed);
+    if (panel.hidden || !panel.isConnected) return;
     if(!collapsed) refreshAutoDiff();
   }
   if (image) renderDiff();
   else updatePaneDividers();
   surface.querySelector('[data-action="diff-collapse"]')?.focus({preventScroll:true});
 }
+
+function updateDetachedDiffMode(session) {
+  return Promise.all([session.handle.isFullscreen(), session.handle.isMaximized()]).then(([fullscreen,maximized]) => {
+    if (detachedDiff !== session) return;
+    if (session.fullscreen === fullscreen && session.maximized === maximized) return;
+    session.fullscreen = fullscreen;
+    session.maximized = maximized;
+    $('diff-window').classList.toggle('window-maximized',fullscreen || maximized);
+    updateDiffWindowLayout();
+  });
+}
+
+async function mountDetachedDiff(request, offsets, focus) {
+  const width = clampSize(innerWidth*.84,minimumDiffWidth,defaultDiffWidth);
+  const height = clampSize(innerHeight*.72,minimumDiffHeight,defaultDiffHeight);
+  const bounds = {x:(innerWidth-width)/2,y:(innerHeight-height)/2,width,height};
+  const {view,handle} = await openDetachedDiff(bounds,request.signal);
+  const hostDocument = view.document;
+  const panel = hostDocument.importNode(document.getElementById('diff-window'),true);
+  const header = panel.querySelector('.diff-window-header');
+  const grip = panel.querySelector('.diff-window-resize');
+  header.removeAttribute('data-pane-drag');
+  grip.removeAttribute('data-pane-drag');
+  hostDocument.body.append(panel);
+  const session = {view,handle,document:hostDocument,request,fullscreen:false,maximized:false,geometry:Promise.resolve()};
+  detachedDiff = session;
+  const report = error => {if (detachedDiff === session) toast(String(error));};
+  const options = {signal:request.signal};
+  const syncTheme = () => {hostDocument.documentElement.dataset.theme = document.documentElement.dataset.theme;};
+  syncTheme();
+  const theme = new MutationObserver(syncTheme);
+  theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+  let resizeTimer;
+  request.signal.addEventListener('abort',() => {
+    theme.disconnect();
+    clearTimeout(resizeTimer);
+  },{once:true});
+  bindDetachedDiffEvents(hostDocument,options);
+  view.addEventListener('resize',() => {
+    if (detachedDiff !== session || panel.hidden) return;
+    refreshAutoDiff();
+    updatePaneDividers();
+    if (activeMenu?.anchor?.ownerDocument === hostDocument) positionMenu(activeMenu.anchor,activeMenu.point);
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => void updateDetachedDiffMode(session).catch(report),diffResizeModeDelay);
+  },options);
+  view.addEventListener('blur',() => {
+    if (paneDrag?.handle.ownerDocument === hostDocument) finishPaneDrag(false);
+  },options);
+  header.addEventListener('mousedown',event => {
+    if (event.button !== 0 || event.target.closest('button')) return;
+    event.preventDefault();
+    if (event.detail === 2) void toggleDiffFullscreen(false);
+    else if (!session.fullscreen) void handle.startDragging().catch(report);
+  },options);
+  grip.addEventListener('mousedown',event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    void handle.startResizeDragging('SouthEast').catch(report);
+  },options);
+
+  const unsubscribers = await Promise.all([
+    handle.onCloseRequested(event => {
+      event.preventDefault();
+      if (detachedDiff === session) closeDiffWindow();
+    }),
+    handle.listen(TauriEvent.WINDOW_DESTROYED,() => {
+      if (detachedDiff === session) closeDiffWindow(true,true);
+    }),
+  ]);
+  const unlisten = () => unsubscribers.forEach(stop => void Promise.resolve(stop()).catch(console.error));
+  if (request.signal.aborted) {unlisten();return false;}
+  request.signal.addEventListener('abort',unlisten,{once:true});
+  panel.hidden = false;
+  renderDiff(offsets);
+  await handle.show();
+  if (focus && detachedDiff === session) {
+    await handle.setFocus();
+    header.querySelector('[data-action="diff-fullscreen"]')?.focus({preventScroll:true});
+  }
+  return detachedDiff === session;
+}
+
+function openDesktopDiff(offsets, focus) {
+  if (openingDiff) return openingDiff.task;
+  const request = new AbortController();
+  const opening = {request};
+  openingDiff = opening;
+  opening.task = mountDetachedDiff(request,offsets,focus).catch(error => {
+    if (!request.signal.aborted) {
+      if (detachedDiff?.request === request) closeDiffWindow();
+      else diffFloatingMode = null;
+      toast(String(error));
+    }
+    return false;
+  }).finally(() => {
+    if (openingDiff === opening) openingDiff = null;
+  });
+  return opening.task;
+}
+
 function openDiffWindow(forceSplit=false, focus=true) {
   if(!$('diff-dock')) switchView('log');
   if(!selectedEntry()) {toast('Select a file to view changes');return false;}
@@ -1890,28 +2022,53 @@ function openDiffWindow(forceSplit=false, focus=true) {
   const offsets=diffScrollOffsets();
   if(panel.hidden) diffReturnFocus=document.activeElement;
   if(forceSplit) diffFloatingMode='side';
+  if (native.active) {
+    if (!detachedDiff) return openDesktopDiff(offsets,focus);
+    renderDiff(offsets);
+    if (focus) void detachedDiff.handle.setFocus().catch(error => toast(String(error)));
+    return true;
+  }
   setDiffWindowBounds(diffWindowBounds);
   panel.hidden=false;
   renderDiff(offsets);
   if(focus) $('diff-window-header').querySelector('[data-action="diff-fullscreen"]').focus();
   return true;
 }
-function closeDiffWindow(redock=true) {
+function closeDiffWindow(redock=true, destroyed=false) {
+  const session = detachedDiff;
+  if (openingDiff) {
+    openingDiff.request.abort();
+    openingDiff = null;
+  }
   const panel=$('diff-window');
-  if(panel.hidden) return;
-  const offsets=diffScrollOffsets();
+  if(panel.hidden&&!session) return;
+  const offsets=destroyed?[]:diffScrollOffsets();
   finishPaneDrag(false);
   diffFloatingMode=null;
   panel.hidden=true;
   panel.classList.remove('window-maximized');
-  setFloatingDiffCollapsed(false);
-  if(document.fullscreenElement===panel) void document.exitFullscreen().catch(()=>{});
-  $('diff-window-content').replaceChildren();
+  if (session) {
+    if (activeMenu?.anchor?.ownerDocument === session.document) closeMenu();
+    for (const id of ['popover','dialog','toast']) {
+      const transient = $(id);
+      if (transient.ownerDocument !== session.document) continue;
+      if (transient.open) closeDialog();
+      document.body.append(transient);
+    }
+    session.request.abort();
+    detachedDiff = null;
+    if (!redock || destroyed) imagePreview.clear();
+  } else {
+    setFloatingDiffCollapsed(false);
+    if(document.fullscreenElement===panel) void document.exitFullscreen().catch(()=>{});
+    $('diff-window-content').replaceChildren();
+  }
   if(redock) {
     renderDiff(offsets);
     const button=$('diff-dock')?.querySelector('[data-action="diff-window"]');
     (diffReturnFocus?.isConnected&&!diffReturnFocus.closest('[hidden]')?diffReturnFocus:button)?.focus({preventScroll:true});
   }
+  if (session && !destroyed) void session.handle.destroy().catch(console.error);
   diffReturnFocus=null;
 }
 function updateDiffWindowLayout() {
@@ -1919,6 +2076,14 @@ function updateDiffWindowLayout() {
 }
 async function restoreDiffWindow() {
   const panel=$('diff-window');
+  if (detachedDiff) {
+    const session = detachedDiff;
+    const restore = session.fullscreen ? session.handle.setFullscreen(false) : session.handle.unmaximize();
+    return restore.then(() => updateDetachedDiffMode(session)).then(() => detachedDiff === session).catch(error => {
+      toast(String(error));
+      return false;
+    });
+  }
   if(document.fullscreenElement===panel) {
     try {await document.exitFullscreen();} catch {return false;}
   } else {
@@ -1932,8 +2097,14 @@ async function toggleDiffFullscreen(native=true) {
   if(panel.hidden) return;
   if(diffWindowMaximized()) {await restoreDiffWindow();return;}
   if(diffWindowCollapsed()) {
-    setFloatingDiffCollapsed(false);
+    await setFloatingDiffCollapsed(false);
     if ($('diff-window-content').dataset.layout === 'image') renderDiff();
+  }
+  if (detachedDiff) {
+    const session = detachedDiff;
+    const zoom = native ? session.handle.setFullscreen(true) : session.handle.maximize();
+    await zoom.then(() => updateDetachedDiffMode(session)).catch(error => toast(String(error)));
+    return;
   }
   if(native&&document.fullscreenEnabled&&panel.requestFullscreen) {
     try {await panel.requestFullscreen();return;} catch { /* Use the available viewport when the host denies fullscreen. */ }
@@ -1942,6 +2113,10 @@ async function toggleDiffFullscreen(native=true) {
   panel.classList.add('window-maximized');
   updateDiffWindowLayout();
   if(native) $('diff-window-header').querySelector('[data-action="diff-fullscreen"]')?.focus({preventScroll:true});
+}
+
+async function showFullscreenDiff() {
+  if (!$('diff-window').hidden || await openDiffWindow(false,false)) await toggleDiffFullscreen();
 }
 
 function branchRail() {
@@ -2142,7 +2317,7 @@ function renderWorkspace(focusAction='') {
     workspace.innerHTML=`<div class="empty" role="${model.loadError?'alert':'status'}">${icon('git')}<strong>${esc(message)}</strong></div>`;
     return;
   }
-  const focused=document.activeElement;
+  const focused=workspaceFocus();
   const restore=focusAction||($('workspace').contains(focused)||$('diff-window').contains(focused)?focused.dataset.action:'');
   if(state.tab==='log') renderLog();
   else if(state.tab==='changes') renderChanges();
@@ -3758,13 +3933,14 @@ document.addEventListener('toggle',event=>{
 
 function positionMenu(anchor, point) {
   const menu=$('popover'), rect=point?null:anchor?.getBoundingClientRect();
+  const viewport = menu.ownerDocument.defaultView;
   const x=point?.x ?? rect?.left ?? 9, y=point?.y ?? (rect?rect.bottom+4:8);
   if(activeMenu?.key==='diff-files'&&rect) {
-    const space=Math.max(rect.top-10,window.innerHeight-y-6);
+    const space=Math.max(rect.top-10,viewport.innerHeight-y-6);
     menu.style.setProperty('--file-menu-space',space+'px');
   }
-  const left=clampSize(x,6,window.innerWidth-menu.offsetWidth-6);
-  const below=window.innerHeight-menu.offsetHeight-6;
+  const left=clampSize(x,6,viewport.innerWidth-menu.offsetWidth-6);
+  const below=viewport.innerHeight-menu.offsetHeight-6;
   const above=rect?rect.top-menu.offsetHeight-4:0;
   const top=clampSize(y>below&&above>=6?above:y,6,below);
   menu.style.left=left+'px';menu.style.top=top+'px';
@@ -3883,6 +4059,8 @@ function openMenu(key,anchor,html,search=false,point) {
   if(activeMenu?.key===key&&activeMenu?.anchor===anchor&&!point) {closeMenu(true);return;}
   closeMenu();
   const menu=$('popover');
+  const owner = anchor?.ownerDocument ?? document;
+  if (menu.ownerDocument !== owner) owner.body.append(menu);
   const diffFiles=key==='diff-files';
   menu.className='popover '+(point?'context-menu':diffFiles?'diff-file-menu':search?'project-menu':'');
   menu.innerHTML=html;
@@ -3909,9 +4087,12 @@ function openMenu(key,anchor,html,search=false,point) {
   (selected||menu.querySelector('input,button:not(:disabled,[data-action^="menu-directories:"])'))?.focus({preventScroll:!selected});
 }
 
-function modal(title,glyph,content,foot='') {
+function modal(title,glyph,content,foot='',owner=workspaceFocus()?.ownerDocument ?? document) {
   const dialog=$('dialog');
-  if(!dialog.open) dialogReturn=activeMenu?.anchor||document.activeElement;
+  if(!dialog.open) {
+    dialogReturn=activeMenu?.anchor||workspaceFocus();
+    if (dialog.ownerDocument !== owner) owner.body.append(dialog);
+  }
   closeMenu();
   $('dialog-body').innerHTML=`<header class="dialog-head">${icon(glyph,'sm')}<strong id="dialog-title">${esc(title)}</strong>
     <span class="spacer"></span>${iconBtn('close-dialog','close','Close dialog')}</header><div class="dialog-content">${content}</div>
@@ -3925,10 +4106,10 @@ function closeDialog() {
   if($('dialog').open) $('dialog').close();
 }
 
-function operationDialog(id,title,glyph,fields,submitLabel,description='',cancel='close-dialog') {
+function operationDialog(id,title,glyph,fields,submitLabel,description='',cancel='close-dialog',owner) {
   modal(title,glyph,`${description?`<p>${esc(description)}</p>`:''}<form id="operation-form" data-operation="${id}">
     ${fields}<div class="form-error" role="status" id="operation-error"></div></form>`,
-    `<button class="btn" type="button" data-action="${cancel}">Cancel</button><button type="submit" form="operation-form" class="btn primary">${esc(submitLabel)}</button>`);
+    `<button class="btn" type="button" data-action="${cancel}">Cancel</button><button type="submit" form="operation-form" class="btn primary">${esc(submitLabel)}</button>`,owner);
 }
 
 const opValue=(name,value)=>`<input type="hidden" name="${name}" value="${esc(value)}">`;
@@ -4156,6 +4337,8 @@ function consoleHistory(input,step) {
 
 function toast(label) {
   const widget=$('toast');
+  const owner = workspaceFocus()?.ownerDocument ?? document;
+  if (widget.ownerDocument !== owner) owner.body.append(widget);
   widget.innerHTML=icon('info','sm')+esc(label);widget.hidden=false;
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>{widget.hidden=true;},2200);
 }
@@ -4635,7 +4818,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'diff-collapse':void toggleDiffCollapse();return;
     case 'diff-window':openDiffWindow();return;
-    case 'diff-fullscreen':if(!$('diff-window').hidden||openDiffWindow(false,false)) void toggleDiffFullscreen();return;
+    case 'diff-fullscreen':void showFullscreenDiff();return;
     case 'diff-close-window':closeDiffWindow();return;
     case 'copy':void copyText(commit().hash,'Revision');return;
     case 'copy-revisions':void copyText([...selectedCommits()].reverse().map(row=>row.hash).join('\n'),'Revisions');return;
@@ -4663,7 +4846,8 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'stage-hunk':stage(selectedEntry()?.side==='working','hunk',Number(value));return;
     case 'discard': {
       const entry=selectedEntry();
-      if(entry?.side==='working') operationDialog(key,'Discard changes','undo','', 'Discard', 'Restore unstaged changes in '+entry.item[1]+' from the index?');
+      if(entry?.side==='working') operationDialog(key,'Discard changes','undo','', 'Discard',
+        'Restore unstaged changes in '+entry.item[1]+' from the index?','close-dialog',source?.ownerDocument);
       return;
     }
     case 'storage':
@@ -4856,18 +5040,20 @@ document.addEventListener('pointerdown',startLogColumnDrag);
 document.addEventListener('pointerdown',startPaneDrag);
 document.addEventListener('pointermove',moveLogColumnDrag);
 document.addEventListener('pointermove',movePaneDrag);
-document.addEventListener('pointerup',event=>{
+function finishWorkspacePointer(event) {
   if(logColumnDrag?.pointer===event.pointerId) {moveLogColumnDrag(event);finishLogColumnDrag(true);}
   if(paneDrag?.pointer===event.pointerId) {
     const key=paneDrag.key;
     movePaneDrag(event);finishPaneDrag(true);
     if(['left','right','window-resize'].includes(key)) refreshAutoDiff();
   }
-});
-for(const type of ['pointercancel','lostpointercapture']) document.addEventListener(type,event=>{
+}
+function cancelWorkspacePointer(event) {
   if(logColumnDrag?.pointer===event.pointerId) finishLogColumnDrag(false);
   if(paneDrag?.pointer===event.pointerId) finishPaneDrag(false);
-});
+}
+document.addEventListener('pointerup',finishWorkspacePointer);
+for(const type of ['pointercancel','lostpointercapture']) document.addEventListener(type,cancelWorkspacePointer);
 window.addEventListener('blur',()=>{finishLogColumnDrag(false);finishPaneDrag(false);});
 
 document.addEventListener('fullscreenchange',()=>{
@@ -4886,12 +5072,13 @@ document.addEventListener('fullscreenchange',()=>{
   }
 });
 
-document.addEventListener('click',event=>{
+function workspaceClick(event) {
   const button=event.target.closest('button[data-action]');
   if(button) runAction(button.dataset.action,button,event.detail,event);
   else if(!$('popover').contains(event.target)) closeMenu();
   if(event.target===$('dialog')) closeDialog();
-});
+}
+document.addEventListener('click',workspaceClick);
 
 document.addEventListener('mousedown',event=>{
   if(event.button===1&&event.target.closest('.project-tab,.console-tab')) event.preventDefault();
@@ -4920,9 +5107,10 @@ document.addEventListener('contextmenu',event=>{
   showContextMenu(anchor,{x,y});
 });
 
-document.addEventListener('focusin',event=>{
+function workspaceFocusIn(event) {
   if(activeMenu&&!$('popover').contains(event.target)&&event.target!==activeMenu.anchor) closeMenu();
-});
+}
+document.addEventListener('focusin',workspaceFocusIn);
 
 document.addEventListener('dblclick',event=>{
   if(event.target.closest('#diff-window-header')&&!event.target.closest('button')) {
@@ -4952,22 +5140,24 @@ document.addEventListener('change',event=>{
   $('revision-preview').textContent=revisionFilePreview(revisionFiles(row).get(event.target.value));
 });
 
-document.addEventListener('submit',event=>{
+function workspaceSubmit(event) {
   const form=event.target;
   if(!['operation-form','commit-form','console-form'].includes(form.id)) return;
   event.preventDefault();
   if(form.id==='operation-form') submitOperation(form);
   if(form.id==='commit-form') createCommit();
   if(form.id==='console-form') executeConsole($('console-input'));
-});
+}
+document.addEventListener('submit',workspaceSubmit);
 
 $('folder-input').addEventListener('change',event=>{
   const name=event.target.files[0]?.webkitRelativePath.split('/')[0];
   if(name) addProject(name,'Folder: '+name);
 });
-$('dialog').addEventListener('close',()=>{
+$('dialog').addEventListener('close',event=>{
+  const owner = event.target.ownerDocument;
   if(!$('dialog').open) {branchComparison=null;branchDeletion=null;pushDraft=null;}
-  if(!$('dialog').open&&dialogReturn?.isConnected&&document.activeElement===document.body) dialogReturn.focus({preventScroll:true});
+  if(!$('dialog').open&&dialogReturn?.isConnected&&owner.activeElement===owner.body) dialogReturn.focus({preventScroll:true});
 });
 
 function moveTab(event) {
@@ -4981,7 +5171,7 @@ function moveTab(event) {
   return true;
 }
 
-document.addEventListener('keydown',event=>{
+function workspaceKeydown(event) {
   const {key,target}=event;
   const control=event.ctrlKey&&!event.altKey&&!event.metaKey, lower=key.toLowerCase();
   if($('dialog').open||event.isComposing) return;
@@ -4991,7 +5181,8 @@ document.addEventListener('keydown',event=>{
     if(logColumnDrag) {event.preventDefault();finishLogColumnDrag(false);return;}
     if(paneDrag) {event.preventDefault();finishPaneDrag(false);return;}
     if(activeMenu) {event.preventDefault();closeMenu(true);return;}
-    if(!$('diff-window').hidden&&document.fullscreenElement!==$('diff-window')) {
+    if(!$('diff-window').hidden&&document.fullscreenElement!==$('diff-window')&&
+        (!detachedDiff||target.ownerDocument===detachedDiff.document)) {
       event.preventDefault();
       if(diffWindowMaximized()) void toggleDiffFullscreen();else closeDiffWindow();
       return;
@@ -5072,7 +5263,19 @@ document.addEventListener('keydown',event=>{
       if(entry) stage(entry.side==='working','file');
     }
   }
-});
+}
+document.addEventListener('keydown',workspaceKeydown);
+
+function bindDetachedDiffEvents(host, options) {
+  host.addEventListener('pointerdown',startPaneDrag,options);
+  host.addEventListener('pointermove',movePaneDrag,options);
+  host.addEventListener('pointerup',finishWorkspacePointer,options);
+  for (const type of ['pointercancel','lostpointercapture']) host.addEventListener(type,cancelWorkspacePointer,options);
+  host.addEventListener('click',workspaceClick,options);
+  host.addEventListener('focusin',workspaceFocusIn,options);
+  host.addEventListener('submit',workspaceSubmit,options);
+  host.addEventListener('keydown',workspaceKeydown,options);
+}
 
 function refreshAutoDiff() {
   const surface=activeDiffSurface();
@@ -5081,7 +5284,7 @@ function refreshAutoDiff() {
 }
 
 function syncDiffWindowViewport() {
-  if($('diff-window').hidden||diffWindowMaximized()) return;
+  if(detachedDiff||$('diff-window').hidden||diffWindowMaximized()) return;
   // Native fullscreen exit can resize the viewport while the pointer is still captured.
   if(paneDrag?.active&&paneDrag.restoreAnchor) setDiffWindowBounds(paneDrag.initial,paneDrag.restoreAnchor);
   else setDiffWindowBounds(diffWindowBounds);

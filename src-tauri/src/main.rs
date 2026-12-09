@@ -6,6 +6,8 @@
 mod commands;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(feature = "desktop")]
+mod diff_window;
 #[cfg(any(feature = "desktop", test))]
 mod image_preview;
 #[cfg(test)]
