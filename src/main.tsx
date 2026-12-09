@@ -8,6 +8,7 @@ import { applyThemeMode } from './theme';
 import workspace from './workspace.html?raw';
 import './workspace.css';
 import './settings.css';
+import './recent-projects.css';
 
 function Workspace({ session }: { session?: DesktopSession }) {
   const [failure, setFailure] = useState('');

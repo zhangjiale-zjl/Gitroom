@@ -4,7 +4,7 @@
 
 ## 打开仓库
 
-双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目打开后先显示分支和提交日志，后台读取工作区改动、增删行数及其他仓库状态。项目加号和 Gitroom 品牌菜单可打开其他目录或切换到历史项目。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
+双击 [Gitroom.exe](Gitroom.exe) 启动桌面端。首次启动时选择 **Choose directory…** 或 **Open by path…** 打开本地 Git 仓库。之后启动会恢复你打开过的仓库标签和当前项目。项目打开后先显示分支和提交日志，后台读取工作区改动、增删行数及其他仓库状态。悬停在 **Gitroom → Recent projects** 上可展开二级菜单并直接切换项目。用键盘时，按右方向键进入二级菜单，按左方向键返回。项目加号可搜索历史项目或打开其他目录。浏览器里的 [交互原型](Gitroom.html) 提供三个演示仓库。
 
 右键顶部任一项目标签，选择 **Open in File Explorer**，即可在 Windows 文件资源管理器中打开该标签对应的工作树根目录。
 
@@ -15,6 +15,8 @@
 首次点击主窗口右上角的 **×** 时，选择 **Run in background** 将窗口收进系统托盘，或选择 **Quit Gitroom** 结束应用。**Use this choice by default** 默认勾选，确认后，以后点击 **×** 会直接执行所选操作。取消勾选后，每次关闭都会询问，并预选上次确认的方式。
 
 打开左上角 **Gitroom → Settings… → Appearance & Behavior**。在 **Appearance** 选择 System、Light 或 Dark 主题，在 **System Settings** 选择后台运行或退出，以及是否每次关闭时询问。**Apply** 应用修改，**OK** 保存并关闭。仓库选择页和托盘右键菜单也可打开同一设置窗口。单击托盘图标可恢复后台窗口。
+
+拖动 **Settings** 的标题栏可在应用内移动窗口，拖动边缘或角落可调整大小。双击标题栏或使用右上角的按钮可最大化或还原。
 
 **Changes** 中的 **Staged** 和 **Unstaged** 各自按目录分组，点击目录可展开或折叠。用 **Local changes** 标题右侧的文件夹按钮可切换平铺列表。分组和展开状态按项目保存。列表直接显示每个文件在暂存区和工作区的增删行数，也统计未跟踪的文本文件。选择未暂存文件后，可暂存整个文件或单个 Hunk。**Commit** 提交索引中的内容。**Fetch / Pull / Push** 使用当前分支的远端和上游。**Console** 显示 Git 命令、输出和退出码。**Stashes** 提供保存、应用、弹出、创建分支和删除，**Worktrees** 显示关联的工作树并可作为项目打开。
 
@@ -62,6 +64,6 @@ npm run tauri build -- --no-bundle
 
 在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`，可在独立的 Windows 桌面验收真实 WebView2、临时工作树和本地远端。系统托盘和实际资源管理器窗口由 `node tests/desktop.cjs Gitroom.exe --interactive` 在当前桌面验收。
 
-设置窗口的交互和样式分别在 `src/settings-view.js` 和 `src/settings.css` 中维护，目录树逻辑位于 `src/directory-tree.js`。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
+设置窗口和最近项目二级菜单的交互与样式由 `src/settings-view.js`、`src/settings.css`、`src/recent-projects.js` 和 `src/recent-projects.css` 维护，目录树逻辑位于 `src/directory-tree.js`。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

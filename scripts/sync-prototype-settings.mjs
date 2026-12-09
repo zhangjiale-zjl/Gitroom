@@ -8,6 +8,8 @@ for (const [source, start, end] of [
   ['settings.css', '/* Shared Settings styles */', '/* End shared Settings styles */'],
   ['settings-view.js', '// Shared Settings view', '// End shared Settings view'],
   ['directory-tree.js', '// Shared directory tree', '// End shared directory tree'],
+  ['recent-projects.css', '/* Shared recent projects styles */', '/* End shared recent projects styles */'],
+  ['recent-projects.js', '// Shared recent projects menu', '// End shared recent projects menu'],
 ]) {
   const from = html.indexOf(start), to = html.indexOf(end, from);
   if (from < 0 || to < 0) throw new Error('Missing standalone section for ' + source);

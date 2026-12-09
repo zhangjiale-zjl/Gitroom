@@ -468,13 +468,29 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
   .workspace > .pane-splitter {display: none}
 }
 /* Shared Settings styles */
-.settings-dialog {--settings-current: #e2eafa; --settings-current-text: #24436f; --settings-focus: #6485b7; width: min(740px,calc(100vw - 24px)); padding: 0; color: var(--text); overflow: hidden}
+.settings-dialog {--settings-current: #e2eafa; --settings-current-text: #24436f; --settings-focus: #6485b7; position: fixed; container: settings / inline-size; width: min(740px,calc(100vw - 24px)); padding: 0; color: var(--text); overflow: hidden}
 [data-theme=dark] .settings-dialog {--settings-current: #2c4265; --settings-current-text: #eef3fc; --settings-focus: #829dca}
 .settings-dialog[open] {display: flex; flex-direction: column; height: min(428px,calc(100dvh - 24px))}
+.settings-dialog.settings-positioned {inset: auto; margin: 0; max-width: none; max-height: none}
+.settings-dialog.settings-maximized {border-radius: 0}
 .settings-head, .settings-foot {display: flex; flex: none; align-items: center; padding: 9px 15px; background: var(--panel)}
-.settings-head {justify-content: space-between; border-bottom: 1px solid var(--line)}
+.settings-head {justify-content: space-between; border-bottom: 1px solid var(--line); cursor: move; user-select: none; touch-action: none}
+.settings-maximized .settings-head {cursor: default}
 .settings-head h2 {margin: 0; font-size: 15px; font-weight: 650}
-.settings-head .icon-btn {font-size: 20px; font-weight: 350; line-height: 1}
+.settings-window-controls {display: flex; align-items: center; gap: 4px}
+.settings-head [data-dismiss] {font-size: 20px; font-weight: 350; line-height: 1}
+.settings-resize {position: absolute; z-index: 2; touch-action: none}
+.settings-resize:is([data-settings-resize=n],[data-settings-resize=s]) {inset-inline: 12px; height: 7px; cursor: ns-resize}
+.settings-resize:is([data-settings-resize=e],[data-settings-resize=w]) {inset-block: 12px; width: 7px; cursor: ew-resize}
+.settings-resize:is([data-settings-resize=ne],[data-settings-resize=se],[data-settings-resize=sw],[data-settings-resize=nw]) {width: 12px; height: 12px}
+.settings-resize:is([data-settings-resize=n],[data-settings-resize=ne],[data-settings-resize=nw]) {top: 0}
+.settings-resize:is([data-settings-resize=s],[data-settings-resize=se],[data-settings-resize=sw]) {bottom: 0}
+.settings-resize:is([data-settings-resize=e],[data-settings-resize=ne],[data-settings-resize=se]) {right: 0}
+.settings-resize:is([data-settings-resize=w],[data-settings-resize=nw],[data-settings-resize=sw]) {left: 0}
+.settings-resize:is([data-settings-resize=ne],[data-settings-resize=sw]) {cursor: nesw-resize}
+.settings-resize:is([data-settings-resize=nw],[data-settings-resize=se]) {cursor: nwse-resize}
+.settings-resize[data-settings-resize=se]::after {content: ''; position: absolute; inset: 3px; border: solid var(--quiet); border-width: 0 1px 1px 0}
+.settings-maximized .settings-resize {display: none}
 .settings-layout {flex: 1; min-height: 0; display: grid; grid-template-columns: 194px minmax(0,1fr)}
 .settings-nav {min-width: 0; padding: 12px 7px; background: var(--panel); border-inline-end: 1px solid var(--line); overflow: auto}
 .settings-search {display: flex; align-items: center; gap: 6px; padding: 0 7px; margin: 0 3px 12px; height: 29px; border: 1px solid var(--raised-line); border-radius: 4px; background: var(--canvas); color: var(--muted)}
@@ -513,7 +529,7 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 .settings-foot {justify-content: flex-end; gap: 8px}
 .settings-foot .btn {min-height: 29px; min-width: 70px; border: 1px solid var(--raised-line); padding-inline: 12px}
 .settings-foot .btn:not(.primary) {color: var(--text); background: var(--raised)}
-@media (max-width: 580px) {
+@container settings (max-width: 580px) {
   .settings-layout {grid-template-columns: minmax(128px,33%) minmax(0,1fr)}
   .settings-content {padding: 15px 12px}
   .settings-themes {grid-template-columns: 1fr; gap: 5px}
@@ -522,6 +538,12 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
   .theme-sample {width: 50px; height: 29px}
 }
 /* End shared Settings styles */
+/* Shared recent projects styles */
+.recent-projects-trigger[aria-expanded=true] {background: var(--selected); color: var(--active-text)}
+.recent-projects-trigger .submenu-arrow {display: flex; margin-inline-start: auto; color: var(--muted)}
+.popover.recent-projects-submenu {min-width: 0; overscroll-behavior: contain}
+.popover.recent-projects-submenu.submenu-inline {position: static; contain: inline-size; width: 100%; max-width: none; margin-block: 2px 4px; border: 0; border-radius: 0; box-shadow: none}
+/* End shared recent projects styles */
 </style>
 </head>
 <body>
@@ -638,6 +660,103 @@ function directoryOptions(values, escape, selected) {
 }
 // End shared directory tree
 // Shared Settings view
+function enableSettingsWindow(dialog) {
+  const margin = 12;
+  const minimumWidth = 390;
+  const minimumHeight = 260;
+  const header = dialog.querySelector('.settings-head');
+  const maximize = dialog.querySelector('[data-settings-maximize]');
+  const lifetime = new AbortController();
+  const options = {signal:lifetime.signal};
+  let normal;
+  let maximized = false;
+  let drag;
+
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+  const visibleBounds = () => ({
+    left:margin, top:margin, right:Math.max(margin, innerWidth - margin),
+    bottom:Math.max(margin, innerHeight - margin)
+  });
+
+  function fit(rect, area) {
+    const availableWidth = area.right - area.left, availableHeight = area.bottom - area.top;
+    const width = clamp(rect.width, Math.min(minimumWidth, availableWidth), availableWidth);
+    const height = clamp(rect.height, Math.min(minimumHeight, availableHeight), availableHeight);
+    return {
+      x:clamp(rect.x, area.left, area.right - width), y:clamp(rect.y, area.top, area.bottom - height), width, height
+    };
+  }
+
+  function place(rect) {
+    dialog.classList.add('settings-positioned');
+    Object.assign(dialog.style, {left:`${rect.x}px`, top:`${rect.y}px`, width:`${rect.width}px`, height:`${rect.height}px`});
+  }
+
+  function layout() {
+    if (maximized) place({x:0, y:0, width:innerWidth, height:innerHeight});
+    else if (normal) place(fit(normal, visibleBounds()));
+  }
+
+  function toggleMaximized() {
+    normal ??= dialog.getBoundingClientRect();
+    maximized = !maximized;
+    dialog.classList.toggle('settings-maximized', maximized);
+    const title = maximized ? 'Restore settings window' : 'Maximize settings window';
+    maximize.title = title;
+    maximize.setAttribute('aria-label', title);
+    maximize.querySelector('path').setAttribute('d', maximized ? 'M9 7V4h11v11h-3M4 9h11v11H4z' : 'M5 5h14v14H5z');
+    layout();
+  }
+
+  function resizeAxis(start, end, delta, leading, trailing, low, high, minimum) {
+    if (leading) return [clamp(start + delta, low, end - minimum), end];
+    if (trailing) return [start, clamp(end + delta, start + minimum, high)];
+    return [start, end];
+  }
+
+  function beginDrag(event) {
+    if (!event.isPrimary || event.button !== 0 || maximized || drag || event.target.closest('button')) return;
+    const handle = event.target.closest('[data-settings-resize]') || event.target.closest('.settings-head');
+    if (!handle) return;
+    event.preventDefault();
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY, direction:handle.dataset.settingsResize,
+      rect:dialog.getBoundingClientRect()};
+    handle.setPointerCapture(event.pointerId);
+  }
+
+  function moveDrag(event) {
+    if (drag?.id !== event.pointerId) return;
+    const area = visibleBounds(), {rect, direction} = drag;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!direction) {
+      normal = fit({x:rect.x + dx, y:rect.y + dy, width:rect.width, height:rect.height}, area);
+    } else {
+      const [left, right] = resizeAxis(rect.left, rect.right, dx, direction.includes('w'), direction.includes('e'),
+        area.left, area.right, Math.min(minimumWidth, area.right - area.left));
+      const [top, bottom] = resizeAxis(rect.top, rect.bottom, dy, direction.includes('n'), direction.includes('s'),
+        area.top, area.bottom, Math.min(minimumHeight, area.bottom - area.top));
+      normal = fit({x:left, y:top, width:right - left, height:bottom - top}, area);
+    }
+    place(normal);
+  }
+
+  function endDrag(event) {
+    if (drag?.id === event.pointerId) drag = undefined;
+  }
+
+  dialog.addEventListener('pointerdown', beginDrag, options);
+  dialog.addEventListener('pointermove', moveDrag, options);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    dialog.addEventListener(type, endDrag, options);
+  }
+  header.addEventListener('dblclick', event => {
+    if (!event.target.closest('button')) toggleMaximized();
+  }, options);
+  maximize.addEventListener('click', toggleMaximized, options);
+  window.addEventListener('resize', layout, options);
+  return () => lifetime.abort();
+}
+
 /**
  * @param {{
  *   theme: import('./theme').ThemeMode,
@@ -659,7 +778,12 @@ function openSettingsDialog({theme, saveTheme, closePreferences, saveClose, dism
   ];
   dialog.innerHTML = `<header class="settings-head">
     <h2 id="settings-title">Settings</h2>
-    <button type="button" class="icon-btn" data-dismiss title="Close settings" aria-label="Close settings">×</button>
+    <div class="settings-window-controls">
+      <button type="button" class="icon-btn" data-settings-maximize title="Maximize settings window" aria-label="Maximize settings window">
+        <svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg>
+      </button>
+      <button type="button" class="icon-btn" data-dismiss title="Close settings" aria-label="Close settings">×</button>
+    </div>
   </header>
   <div class="settings-layout">
     <nav class="settings-nav" aria-label="Settings categories">
@@ -699,8 +823,10 @@ function openSettingsDialog({theme, saveTheme, closePreferences, saveClose, dism
     <button type="button" class="btn primary" data-ok>OK</button>
     <button type="button" class="btn" data-dismiss>Cancel</button>
     <button type="button" class="btn" data-apply disabled>Apply</button>
-  </footer>`;
+  </footer>${['n','ne','e','se','s','sw','w','nw'].map(direction =>
+    `<div class="settings-resize" data-settings-resize="${direction}" aria-hidden="true"></div>`).join('')}`;
 
+  const disposeWindow = enableSettingsWindow(dialog);
   const find = selector => dialog.querySelector(selector);
   const group = find('.settings-group'), list = find('#settings-pages'), search = find('input[type=search]');
   const remember = find('[name=remember]'), error = find('.settings-error');
@@ -738,6 +864,7 @@ function openSettingsDialog({theme, saveTheme, closePreferences, saveClose, dism
     find('[data-apply]').disabled = busy || (nextTheme() === theme && !closeChanged());
   }
   function remove() {
+    disposeWindow();
     if (dialog.open) dialog.close();
     dialog.remove();
   }
@@ -831,6 +958,122 @@ function openSampleSettings(theme, historyKey, applyTheme) {
   });
 }
 // End shared Settings view
+// Shared recent projects menu
+function recentProjectsMenu(items, historyIcon, arrowIcon) {
+  return `<div class="recent-projects-group" role="none">
+    <button type="button" class="pop-item recent-projects-trigger" id="recent-projects-trigger" role="menuitem"
+      aria-haspopup="menu" aria-expanded="false" aria-controls="recent-projects-submenu">
+      ${historyIcon}<span>Recent projects</span><span class="submenu-arrow">${arrowIcon}</span>
+    </button>
+    <div class="popover project-menu recent-projects-submenu" id="recent-projects-submenu" role="menu"
+      aria-labelledby="recent-projects-trigger" hidden>${items}</div>
+  </div>`;
+}
+
+function attachRecentProjectsMenu(menu) {
+  const trigger = menu.querySelector('#recent-projects-trigger');
+  const panel = menu.querySelector('#recent-projects-submenu');
+  const group = trigger.parentElement;
+  const lifetime = new AbortController();
+  const options = {signal:lifetime.signal};
+  const hoverExitDelay = 180;
+  const menuMargin = 6;
+  const borderOverlap = 1;
+  const preferredWidth = 350;
+  const minimumSideWidth = 176;
+  let hoverTimer;
+
+  function cancelHide() {
+    clearTimeout(hoverTimer);
+  }
+
+  function hide(restoreFocus = false) {
+    cancelHide();
+    if (panel.hidden) return;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger.focus({preventScroll:true});
+  }
+
+  function position() {
+    if (panel.hidden) return;
+    const bounds = menu.getBoundingClientRect();
+    const leftSpace = bounds.left - menuMargin + borderOverlap;
+    const rightSpace = innerWidth - bounds.right - menuMargin + borderOverlap;
+    const onRight = rightSpace >= preferredWidth || rightSpace >= leftSpace;
+    const width = Math.min(preferredWidth, onRight ? rightSpace : leftSpace);
+    const inline = width < minimumSideWidth;
+    panel.classList.toggle('submenu-inline', inline);
+    if (inline) {
+      panel.removeAttribute('style');
+      return;
+    }
+    panel.style.width = `${width}px`;
+    const left = onRight ? bounds.right - borderOverlap : bounds.left + borderOverlap - width;
+    const top = Math.max(menuMargin, Math.min(trigger.getBoundingClientRect().top, innerHeight - panel.offsetHeight - menuMargin));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+  }
+
+  function show(focus = false) {
+    cancelHide();
+    if (panel.hidden) {
+      panel.hidden = false;
+      panel.scrollTop = 0;
+      trigger.setAttribute('aria-expanded', 'true');
+    }
+    position();
+    if (focus) panel.querySelector('button:not(:disabled)')?.focus();
+  }
+
+  group.addEventListener('pointerenter', event => {
+    if (event.pointerType !== 'touch') show();
+  }, options);
+  group.addEventListener('pointerleave', () => {
+    cancelHide();
+    hoverTimer = setTimeout(() => {
+      if (!panel.contains(document.activeElement)) hide();
+    }, hoverExitDelay);
+  }, options);
+  trigger.addEventListener('click', () => show(true), options);
+  menu.addEventListener('scroll', position, options);
+  menu.addEventListener('focusin', event => {
+    if (!group.contains(event.target)) hide();
+  }, options);
+
+  menu.addEventListener('keydown', event => {
+    const { key, target } = event;
+    const childFocused = panel.contains(target);
+    if (key === 'ArrowRight' && target === trigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      show(true);
+      return;
+    }
+    if (!panel.hidden && (key === 'Escape' || (key === 'ArrowLeft' && (childFocused || target === trigger)))) {
+      event.preventDefault();
+      event.stopPropagation();
+      hide(true);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    const items = [...menu.querySelectorAll('button[role=menuitem]:not(:disabled)')]
+      .filter(item => childFocused === panel.contains(item));
+    if (!items.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!childFocused) hide();
+    if (key === 'Home') items[0].focus();
+    else if (key === 'End') items.at(-1).focus();
+    else {
+      const next = items.indexOf(target) + (key === 'ArrowDown' ? 1 : -1);
+      items[(next + items.length) % items.length].focus();
+    }
+  }, options);
+
+  return {position, dispose() {hide(); lifetime.abort();}};
+}
+// End shared recent projects menu
 'use strict';
 
 const iconPaths = {
@@ -4304,6 +4547,7 @@ function positionMenu(anchor, point) {
   const above=rect?rect.top-menu.offsetHeight-4:0;
   const top=clampSize(y>below&&above>=6?above:y,6,below);
   menu.style.left=left+'px';menu.style.top=top+'px';
+  activeMenu?.recentProjects?.position();
 }
 
 const logLabels={
@@ -4378,8 +4622,9 @@ function branchMenu() {
 
 function closeMenu(restore=false) {
   if(!activeMenu) return;
-  const {anchor,point}=activeMenu;
+  const {anchor,point,recentProjects}=activeMenu;
   activeMenu=null;
+  recentProjects?.dispose();
   $('popover').hidden=true;
   if(anchor?.isConnected) {
     if(!point&&anchor.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','false');
@@ -4407,7 +4652,7 @@ function openMenu(key,anchor,html,search=false,point) {
       if(point) button.tabIndex=-1;
     }
   }
-  activeMenu={key,anchor,point};
+  activeMenu={key,anchor,point,recentProjects:key==='brand'?attachRecentProjectsMenu(menu):null};
   if(!point&&anchor?.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','true');
   menu.hidden=false;
   menu.scrollTo({top:0,behavior:'instant'});
@@ -4856,10 +5101,10 @@ function runAction(action,source,clickCount=0,modifiers) {
   if(key==='search-history') {openMenu(key,source,searchHistoryMenu());return;}
   if(key==='checkout-picker') {openMenu('quick-branches',activeMenu?.anchor,branchMenu());return;}
   if(key==='projects'||key==='quick-branches'||key==='brand'||key==='filter'||key==='log-graph'||key==='log-view') {
-    if(key==='projects') openMenu(key,inMenu||!source?$('project-add'):source,projectMenu(),true);
+    if(key==='projects') openMenu(key,source||$('project-add'),projectMenu(),true);
     else if(key==='quick-branches') openMenu(key,source||$('top-actions').querySelector('.branch-quick'),branchMenu());
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
-      popItem('projects','Recent projects…','history')+popItem('open','Open project directory…','folder')+
+      recentProjectsMenu(projectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
       popSeparator+popItem('settings','Settings…','settings'));
     else if(key==='filter') openMenu(action,source,filterMenu(value));

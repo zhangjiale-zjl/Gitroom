@@ -179,15 +179,21 @@ async function run() {
         return true;
       })()`), selector);
     }
-    async function click(selector, count = 1, modifiers = 0, button = 'left') {
+    async function pointerPosition(selector) {
       const point = await until(() => evaluate(
         '(()=>{const node=document.querySelector(' +
           JSON.stringify(selector) +
           ');if(!node||node.disabled||!node.getClientRects().length)return null;node.scrollIntoView({block:"nearest"});const r=node.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()',
       ),selector);
       assert.ok(point, selector);
-      const [x, y] = point;
-      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+      return point;
+    }
+    function movePointer(x, y, buttons = 0) {
+      return call('Input.dispatchMouseEvent', {type:'mouseMoved', x, y, button:'none', buttons});
+    }
+    async function click(selector, count = 1, modifiers = 0, button = 'left') {
+      const [x, y] = await pointerPosition(selector);
+      await movePointer(x, y);
       for (let clickCount = 1; clickCount <= count; clickCount++) {
         for (const type of ['mousePressed', 'mouseReleased']) {
           await call('Input.dispatchMouseEvent', {
@@ -243,8 +249,79 @@ async function run() {
     const option = value => settings + ' input[value="' + value + '"]';
     const settingsClosed = () => until(() => evaluate('!document.querySelector("#settings-dialog[open]")'), 'closed settings');
     const readClose = () => JSON.parse(fs.readFileSync(closeFile,'utf8'));
+
+    async function verifySettingsWindow() {
+      const header = `${settings} .settings-head`;
+      const maximize = `${settings} [data-settings-maximize]`;
+      const edge = direction => `${settings} [data-settings-resize="${direction}"]`;
+      const bounds = () => evaluate(`(() => {
+        const {x,y,width,height} = document.querySelector(${JSON.stringify(settings)}).getBoundingClientRect();
+        return {x,y,width,height};
+      })()`);
+      const sizeDifference = (actual, target) => {
+        for (const property of Object.keys(target)) {
+          assert.ok(Math.abs(actual[property] - target[property]) <= 1,
+            `${property} ${actual[property]} instead of ${target[property]}`);
+        }
+      };
+      async function drag(selector, dx, dy) {
+        const [x,y] = await pointerPosition(selector);
+        await movePointer(x,y);
+        await call('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', buttons:1, clickCount:1});
+        await movePointer(x+dx,y+dy,1);
+        await call('Input.dispatchMouseEvent', {type:'mouseReleased', x:x+dx, y:y+dy, button:'left', buttons:0, clickCount:1});
+        return bounds();
+      }
+      const initial = await bounds();
+      const shift = {x:50,y:35};
+      const moved = await drag(header, shift.x, shift.y);
+      sizeDifference(moved,{...initial,x:initial.x+shift.x,y:initial.y+shift.y});
+
+      const growth = {width:80,height:60};
+      const enlarged = await drag(edge('se'),growth.width,growth.height);
+      sizeDifference(enlarged,{...moved,width:moved.width+growth.width,height:moved.height+growth.height});
+      const reduction = {width:60,height:40};
+      const reduced = await drag(edge('nw'),reduction.width,reduction.height);
+      sizeDifference(reduced,{
+        x:enlarged.x+reduction.width,y:enlarged.y+reduction.height,
+        width:enlarged.width-reduction.width,height:enlarged.height-reduction.height
+      });
+      const requestedSmallWidth = 340, minimumWidth = 390;
+      const compact = await drag(edge('e'),requestedSmallWidth-reduced.width,0);
+      sizeDifference(compact,{...reduced,width:minimumWidth});
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".settings-themes")).gridTemplateColumns.split(" ").length'),1);
+
+      await click(maximize);
+      await until(() => evaluate('document.querySelector("[data-settings-maximize]").title === "Restore settings window"'), 'maximized settings');
+      const viewport = await evaluate('({x:0,y:0,width:innerWidth,height:innerHeight})');
+      sizeDifference(await bounds(),viewport);
+      assert.equal(await evaluate('document.querySelector(".settings-resize").getClientRects().length'),0);
+      await click(maximize);
+      sizeDifference(await bounds(),compact);
+      await click(header,2);
+      sizeDifference(await bounds(),viewport);
+      await click(header,2);
+      sizeDifference(await bounds(),compact);
+
+      const compactViewport = {width:460,height:400,deviceScaleFactor:1,mobile:false};
+      await call('Emulation.setDeviceMetricsOverride', compactViewport);
+      await until(() => evaluate(`(() => {
+        const frame = document.querySelector(${JSON.stringify(settings)}).getBoundingClientRect();
+        return innerWidth === ${compactViewport.width} && frame.left >= 0 && frame.top >= 0 &&
+          frame.right <= innerWidth && frame.bottom <= innerHeight;
+      })()`), 'settings fits the smaller app viewport');
+      await call('Emulation.clearDeviceMetricsOverride');
+      await until(async () => {
+        const frame = await bounds();
+        return Object.keys(compact).every(property => Math.abs(frame[property] - compact[property]) <= 1);
+      }, 'restored settings geometry after the viewport grows');
+      sizeDifference(await bounds(),compact);
+      console.log('PASS Settings moves, resizes from edges and corners, adapts its layout, and restores its geometry');
+    }
+
     await click('.launcher-settings');
     await waitText('#settings-heading', 'Appearance');
+    await verifySettingsWindow();
     assert.equal(await evaluate('document.querySelector("#settings-dialog [name=theme]:checked").value'), 'system');
     assert.ok(await evaluate('document.querySelector("#settings-dialog [data-apply]").disabled'));
     await click(page('system'));
@@ -1705,6 +1782,82 @@ async function run() {
       console.log('PASS Stashes uses the saved base and working snapshot, includes untracked images, and preserves text Diff');
     }
     await verifyImageDiff();
+
+    async function verifyRecentProjectsMenu() {
+      const trigger = '#recent-projects-trigger';
+      const panel = '#recent-projects-submenu';
+      const panelItem = id => panel + ' ' + actionSelector('project:' + id);
+      const activeProject = () => evaluate('document.querySelector(".project-tab.current").dataset.tabId');
+      const imageProject = await activeProject();
+      const expanded = state => evaluate(`document.querySelector(${JSON.stringify(trigger)})?.getAttribute('aria-expanded') === '${state}' &&
+        document.querySelector(${JSON.stringify(panel)})?.hidden === ${!state}`);
+      async function hover(selector) {
+        const [x,y] = await pointerPosition(selector);
+        await movePointer(x,y);
+      }
+
+      await click('.brand');
+      assert.ok(await expanded(false));
+      await hover(trigger);
+      await until(() => expanded(true), 'hover opens the recent projects submenu');
+      const placement = await evaluate(`(() => {
+        const parent = document.querySelector('#popover').getBoundingClientRect();
+        const child = document.querySelector(${JSON.stringify(panel)}).getBoundingClientRect();
+        return {overlap:parent.right-child.left, inView:child.right<=innerWidth && child.bottom<=innerHeight};
+      })()`);
+      assert.ok(placement.inView && Math.abs(placement.overlap) <= 2, JSON.stringify(placement));
+      await waitText(panelItem(current), 'relay-engine');
+      await waitText(panelItem(imageProject), 'image-preview');
+      await hover(panelItem(current));
+      assert.ok(await evaluate(`document.querySelector(${JSON.stringify(panelItem(current))}).matches(':hover')`));
+      await hover('#popover > ' + actionSelector('path'));
+      await until(() => expanded(false), 'hovering another root item closes the submenu');
+
+      await hover(trigger);
+      await click(panelItem(current));
+      await until(async () => await activeProject() === current, 'recent projects switches the project');
+      assert.ok(await evaluate('document.querySelector("#popover").hidden'));
+      await click('#project-tabs ' + actionSelector('close-project:' + imageProject));
+      assert.ok(await evaluate(`!document.getElementById(${JSON.stringify('project-' + imageProject)})`));
+
+      await click('.brand');
+      await menuKey('ArrowRight',39);
+      await until(() => expanded(true), 'keyboard opens the submenu');
+      assert.ok(await evaluate(`document.activeElement.closest(${JSON.stringify(panel)}) !== null`));
+      await menuKey('ArrowLeft',37);
+      assert.ok(await expanded(false));
+      assert.equal(await evaluate('document.activeElement.id'),'recent-projects-trigger');
+      await menuKey('ArrowRight',39);
+      await menuKey('Escape',27);
+      assert.ok(await expanded(false));
+      await menuKey('Escape',27);
+      assert.ok(await evaluate('document.querySelector("#popover").hidden && document.activeElement.matches(".brand")'));
+
+      await click('.brand');
+      await hover(trigger);
+      await click(panelItem(imageProject));
+      await until(async () => await activeProject() === imageProject, 'recent projects reopens a closed project');
+
+      const narrowViewport = {width:320,height:390,deviceScaleFactor:1,mobile:false};
+      await call('Emulation.setDeviceMetricsOverride', narrowViewport);
+      await until(() => evaluate(`innerWidth === ${narrowViewport.width}`), 'narrow menu viewport');
+      await click('.brand');
+      await menuKey('ArrowRight',39);
+      assert.ok(await evaluate(`document.querySelector(${JSON.stringify(panel)}).classList.contains('submenu-inline')`));
+      assert.ok(await evaluate(`document.querySelector('#popover').getBoundingClientRect().right <= innerWidth`));
+      await menuKey('Escape',27);
+      await menuKey('Escape',27);
+      await call('Emulation.clearDeviceMetricsOverride');
+
+      await click('#project-add');
+      assert.equal(await evaluate('document.activeElement.id'),'project-search');
+      await call('Input.insertText',{text:'image-preview'});
+      await until(() => evaluate('document.querySelectorAll("#project-options .project-option").length === 1'), 'searchable project history');
+      await waitText('#project-options', 'image-preview');
+      await menuKey('Escape',27);
+      console.log('PASS Recent projects opens on hover, supports keyboard navigation and reopens project history');
+    }
+    await verifyRecentProjectsMenu();
     assert.deepEqual(exceptions, []);
     if (process.platform === 'win32' && interactive) {
       execFileSync('powershell.exe', [

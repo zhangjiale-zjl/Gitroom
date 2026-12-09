@@ -1,3 +1,100 @@
+function enableSettingsWindow(dialog) {
+  const margin = 12;
+  const minimumWidth = 390;
+  const minimumHeight = 260;
+  const header = dialog.querySelector('.settings-head');
+  const maximize = dialog.querySelector('[data-settings-maximize]');
+  const lifetime = new AbortController();
+  const options = {signal:lifetime.signal};
+  let normal;
+  let maximized = false;
+  let drag;
+
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+  const visibleBounds = () => ({
+    left:margin, top:margin, right:Math.max(margin, innerWidth - margin),
+    bottom:Math.max(margin, innerHeight - margin)
+  });
+
+  function fit(rect, area) {
+    const availableWidth = area.right - area.left, availableHeight = area.bottom - area.top;
+    const width = clamp(rect.width, Math.min(minimumWidth, availableWidth), availableWidth);
+    const height = clamp(rect.height, Math.min(minimumHeight, availableHeight), availableHeight);
+    return {
+      x:clamp(rect.x, area.left, area.right - width), y:clamp(rect.y, area.top, area.bottom - height), width, height
+    };
+  }
+
+  function place(rect) {
+    dialog.classList.add('settings-positioned');
+    Object.assign(dialog.style, {left:`${rect.x}px`, top:`${rect.y}px`, width:`${rect.width}px`, height:`${rect.height}px`});
+  }
+
+  function layout() {
+    if (maximized) place({x:0, y:0, width:innerWidth, height:innerHeight});
+    else if (normal) place(fit(normal, visibleBounds()));
+  }
+
+  function toggleMaximized() {
+    normal ??= dialog.getBoundingClientRect();
+    maximized = !maximized;
+    dialog.classList.toggle('settings-maximized', maximized);
+    const title = maximized ? 'Restore settings window' : 'Maximize settings window';
+    maximize.title = title;
+    maximize.setAttribute('aria-label', title);
+    maximize.querySelector('path').setAttribute('d', maximized ? 'M9 7V4h11v11h-3M4 9h11v11H4z' : 'M5 5h14v14H5z');
+    layout();
+  }
+
+  function resizeAxis(start, end, delta, leading, trailing, low, high, minimum) {
+    if (leading) return [clamp(start + delta, low, end - minimum), end];
+    if (trailing) return [start, clamp(end + delta, start + minimum, high)];
+    return [start, end];
+  }
+
+  function beginDrag(event) {
+    if (!event.isPrimary || event.button !== 0 || maximized || drag || event.target.closest('button')) return;
+    const handle = event.target.closest('[data-settings-resize]') || event.target.closest('.settings-head');
+    if (!handle) return;
+    event.preventDefault();
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY, direction:handle.dataset.settingsResize,
+      rect:dialog.getBoundingClientRect()};
+    handle.setPointerCapture(event.pointerId);
+  }
+
+  function moveDrag(event) {
+    if (drag?.id !== event.pointerId) return;
+    const area = visibleBounds(), {rect, direction} = drag;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!direction) {
+      normal = fit({x:rect.x + dx, y:rect.y + dy, width:rect.width, height:rect.height}, area);
+    } else {
+      const [left, right] = resizeAxis(rect.left, rect.right, dx, direction.includes('w'), direction.includes('e'),
+        area.left, area.right, Math.min(minimumWidth, area.right - area.left));
+      const [top, bottom] = resizeAxis(rect.top, rect.bottom, dy, direction.includes('n'), direction.includes('s'),
+        area.top, area.bottom, Math.min(minimumHeight, area.bottom - area.top));
+      normal = fit({x:left, y:top, width:right - left, height:bottom - top}, area);
+    }
+    place(normal);
+  }
+
+  function endDrag(event) {
+    if (drag?.id === event.pointerId) drag = undefined;
+  }
+
+  dialog.addEventListener('pointerdown', beginDrag, options);
+  dialog.addEventListener('pointermove', moveDrag, options);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    dialog.addEventListener(type, endDrag, options);
+  }
+  header.addEventListener('dblclick', event => {
+    if (!event.target.closest('button')) toggleMaximized();
+  }, options);
+  maximize.addEventListener('click', toggleMaximized, options);
+  window.addEventListener('resize', layout, options);
+  return () => lifetime.abort();
+}
+
 /**
  * @param {{
  *   theme: import('./theme').ThemeMode,
@@ -19,7 +116,12 @@ export function openSettingsDialog({theme, saveTheme, closePreferences, saveClos
   ];
   dialog.innerHTML = `<header class="settings-head">
     <h2 id="settings-title">Settings</h2>
-    <button type="button" class="icon-btn" data-dismiss title="Close settings" aria-label="Close settings">×</button>
+    <div class="settings-window-controls">
+      <button type="button" class="icon-btn" data-settings-maximize title="Maximize settings window" aria-label="Maximize settings window">
+        <svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg>
+      </button>
+      <button type="button" class="icon-btn" data-dismiss title="Close settings" aria-label="Close settings">×</button>
+    </div>
   </header>
   <div class="settings-layout">
     <nav class="settings-nav" aria-label="Settings categories">
@@ -59,8 +161,10 @@ export function openSettingsDialog({theme, saveTheme, closePreferences, saveClos
     <button type="button" class="btn primary" data-ok>OK</button>
     <button type="button" class="btn" data-dismiss>Cancel</button>
     <button type="button" class="btn" data-apply disabled>Apply</button>
-  </footer>`;
+  </footer>${['n','ne','e','se','s','sw','w','nw'].map(direction =>
+    `<div class="settings-resize" data-settings-resize="${direction}" aria-hidden="true"></div>`).join('')}`;
 
+  const disposeWindow = enableSettingsWindow(dialog);
   const find = selector => dialog.querySelector(selector);
   const group = find('.settings-group'), list = find('#settings-pages'), search = find('input[type=search]');
   const remember = find('[name=remember]'), error = find('.settings-error');
@@ -98,6 +202,7 @@ export function openSettingsDialog({theme, saveTheme, closePreferences, saveClos
     find('[data-apply]').disabled = busy || (nextTheme() === theme && !closeChanged());
   }
   function remove() {
+    disposeWindow();
     if (dialog.open) dialog.close();
     dialog.remove();
   }

@@ -1,10 +1,26 @@
-.settings-dialog {--settings-current: #e2eafa; --settings-current-text: #24436f; --settings-focus: #6485b7; width: min(740px,calc(100vw - 24px)); padding: 0; color: var(--text); overflow: hidden}
+.settings-dialog {--settings-current: #e2eafa; --settings-current-text: #24436f; --settings-focus: #6485b7; position: fixed; container: settings / inline-size; width: min(740px,calc(100vw - 24px)); padding: 0; color: var(--text); overflow: hidden}
 [data-theme=dark] .settings-dialog {--settings-current: #2c4265; --settings-current-text: #eef3fc; --settings-focus: #829dca}
 .settings-dialog[open] {display: flex; flex-direction: column; height: min(428px,calc(100dvh - 24px))}
+.settings-dialog.settings-positioned {inset: auto; margin: 0; max-width: none; max-height: none}
+.settings-dialog.settings-maximized {border-radius: 0}
 .settings-head, .settings-foot {display: flex; flex: none; align-items: center; padding: 9px 15px; background: var(--panel)}
-.settings-head {justify-content: space-between; border-bottom: 1px solid var(--line)}
+.settings-head {justify-content: space-between; border-bottom: 1px solid var(--line); cursor: move; user-select: none; touch-action: none}
+.settings-maximized .settings-head {cursor: default}
 .settings-head h2 {margin: 0; font-size: 15px; font-weight: 650}
-.settings-head .icon-btn {font-size: 20px; font-weight: 350; line-height: 1}
+.settings-window-controls {display: flex; align-items: center; gap: 4px}
+.settings-head [data-dismiss] {font-size: 20px; font-weight: 350; line-height: 1}
+.settings-resize {position: absolute; z-index: 2; touch-action: none}
+.settings-resize:is([data-settings-resize=n],[data-settings-resize=s]) {inset-inline: 12px; height: 7px; cursor: ns-resize}
+.settings-resize:is([data-settings-resize=e],[data-settings-resize=w]) {inset-block: 12px; width: 7px; cursor: ew-resize}
+.settings-resize:is([data-settings-resize=ne],[data-settings-resize=se],[data-settings-resize=sw],[data-settings-resize=nw]) {width: 12px; height: 12px}
+.settings-resize:is([data-settings-resize=n],[data-settings-resize=ne],[data-settings-resize=nw]) {top: 0}
+.settings-resize:is([data-settings-resize=s],[data-settings-resize=se],[data-settings-resize=sw]) {bottom: 0}
+.settings-resize:is([data-settings-resize=e],[data-settings-resize=ne],[data-settings-resize=se]) {right: 0}
+.settings-resize:is([data-settings-resize=w],[data-settings-resize=nw],[data-settings-resize=sw]) {left: 0}
+.settings-resize:is([data-settings-resize=ne],[data-settings-resize=sw]) {cursor: nesw-resize}
+.settings-resize:is([data-settings-resize=nw],[data-settings-resize=se]) {cursor: nwse-resize}
+.settings-resize[data-settings-resize=se]::after {content: ''; position: absolute; inset: 3px; border: solid var(--quiet); border-width: 0 1px 1px 0}
+.settings-maximized .settings-resize {display: none}
 .settings-layout {flex: 1; min-height: 0; display: grid; grid-template-columns: 194px minmax(0,1fr)}
 .settings-nav {min-width: 0; padding: 12px 7px; background: var(--panel); border-inline-end: 1px solid var(--line); overflow: auto}
 .settings-search {display: flex; align-items: center; gap: 6px; padding: 0 7px; margin: 0 3px 12px; height: 29px; border: 1px solid var(--raised-line); border-radius: 4px; background: var(--canvas); color: var(--muted)}
@@ -43,7 +59,7 @@
 .settings-foot {justify-content: flex-end; gap: 8px}
 .settings-foot .btn {min-height: 29px; min-width: 70px; border: 1px solid var(--raised-line); padding-inline: 12px}
 .settings-foot .btn:not(.primary) {color: var(--text); background: var(--raised)}
-@media (max-width: 580px) {
+@container settings (max-width: 580px) {
   .settings-layout {grid-template-columns: minmax(128px,33%) minmax(0,1fr)}
   .settings-content {padding: 15px 12px}
   .settings-themes {grid-template-columns: 1fr; gap: 5px}

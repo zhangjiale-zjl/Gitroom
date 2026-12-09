@@ -1,0 +1,4 @@
+.recent-projects-trigger[aria-expanded=true] {background: var(--selected); color: var(--active-text)}
+.recent-projects-trigger .submenu-arrow {display: flex; margin-inline-start: auto; color: var(--muted)}
+.popover.recent-projects-submenu {min-width: 0; overscroll-behavior: contain}
+.popover.recent-projects-submenu.submenu-inline {position: static; contain: inline-size; width: 100%; max-width: none; margin-block: 2px 4px; border: 0; border-radius: 0; box-shadow: none}

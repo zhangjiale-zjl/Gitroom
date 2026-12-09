@@ -1,6 +1,7 @@
 import { native } from './native';
 import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
+import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { ImagePreview } from './image-preview';
@@ -3767,6 +3768,7 @@ function positionMenu(anchor, point) {
   const above=rect?rect.top-menu.offsetHeight-4:0;
   const top=clampSize(y>below&&above>=6?above:y,6,below);
   menu.style.left=left+'px';menu.style.top=top+'px';
+  activeMenu?.recentProjects?.position();
 }
 
 const logLabels={
@@ -3867,8 +3869,9 @@ function branchMenu() {
 
 function closeMenu(restore=false) {
   if(!activeMenu) return;
-  const {anchor,point}=activeMenu;
+  const {anchor,point,recentProjects}=activeMenu;
   activeMenu=null;
+  recentProjects?.dispose();
   $('popover').hidden=true;
   if(anchor?.isConnected) {
     if(!point&&anchor.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','false');
@@ -3896,7 +3899,7 @@ function openMenu(key,anchor,html,search=false,point) {
       if(point) button.tabIndex=-1;
     }
   }
-  activeMenu={key,anchor,point};
+  activeMenu={key,anchor,point,recentProjects:key==='brand'?attachRecentProjectsMenu(menu):null};
   if(!point&&anchor?.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','true');
   menu.hidden=false;
   menu.scrollTo({top:0,behavior:'instant'});
@@ -4362,10 +4365,10 @@ function runAction(action,source,clickCount=0,modifiers) {
   if(key==='search-history') {openMenu(key,source,searchHistoryMenu());return;}
   if(key==='checkout-picker') {openMenu('quick-branches',activeMenu?.anchor,branchMenu());return;}
   if(key==='projects'||key==='quick-branches'||key==='brand'||key==='filter'||key==='log-graph'||key==='log-view') {
-    if(key==='projects') openMenu(key,inMenu||!source?$('project-add'):source,projectMenu(),true);
+    if(key==='projects') openMenu(key,source||$('project-add'),projectMenu(),true);
     else if(key==='quick-branches') openMenu(key,source||$('top-actions').querySelector('.branch-quick'),branchMenu());
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
-      popItem('projects','Recent projects…','history')+popItem('open','Open project directory…','folder')+
+      recentProjectsMenu(projectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
       popSeparator+popItem('settings','Settings…','settings'));
     else if(key==='filter'&&value==='path'&&p().native) openPathFilter(source);
