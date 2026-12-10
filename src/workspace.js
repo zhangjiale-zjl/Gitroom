@@ -7,6 +7,7 @@ import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
+import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
 import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
@@ -102,20 +103,20 @@ const projects = native.active ? [] : [
   {id:'fjord',name:'fjord-cli',path:'D:\\workspaces\\tools\\fjord-cli',branch:'main',topic:'fix/ssh-timeout',a:0,b:2,changes:0,stashes:0,icon:'console'}
 ];
 const relayRows = [
-  ['7a4e921','Reuse buffers in stream decoder','Maya Chen','10:42',0,[1]],
-  ['21dc1b8','Cap retained buffers at the pool limit','Maya Chen','10:18',0,[3]],
-  ['c9f46de','Retry only idempotent requests','Theo Park','09:56',2,[6]],
-  ['fa82bc0','Separate read and write buffer paths','Maya Chen','09:31',0,[4]],
-  ['3bf302a','Merge branch \'main\' into stream cache','Maya Chen','Yesterday',0,[5,7]],
-  ['167af78','Fix decoder when a frame spans two chunks','Rin Ito','Yesterday',0,[8]],
-  ['15e73ac','Log retry budget for failed attempts','Theo Park','Yesterday',2,[7]],
-  ['8b5cf29','Add timeout to connection handshake','Rin Ito','Yesterday',1,[9]],
-  ['1db32c8','Add stream decoder benchmarks','Maya Chen','Nov 25',0,[10]],
-  ['de731b9','Bump relay-engine to v0.9.2','Sam Rivera','Nov 25',1,[10]],
-  ['914e2ab','Validate request headers at the boundary','Rin Ito','Nov 24',1,[11]],
-  ['aa983c1','Move connection metrics into transport','Sam Rivera','Nov 24',1,[12]],
-  ['6c2a8be','Add tracing spans to client requests','Theo Park','Nov 23',1,[13]],
-  ['f12a091','Clean up the feature flag defaults','Maya Chen','Nov 23',1,[]]
+  ['7a4e921','Reuse buffers in stream decoder','Maya Chen','10:42',[1]],
+  ['21dc1b8','Cap retained buffers at the pool limit','Maya Chen','10:18',[3]],
+  ['c9f46de','Retry only idempotent requests','Theo Park','09:56',[6]],
+  ['fa82bc0','Separate read and write buffer paths','Maya Chen','09:31',[4]],
+  ['3bf302a','Merge branch \'main\' into stream cache','Maya Chen','Yesterday',[5,7]],
+  ['167af78','Fix decoder when a frame spans two chunks','Rin Ito','Yesterday',[8]],
+  ['15e73ac','Log retry budget for failed attempts','Theo Park','Yesterday',[7]],
+  ['8b5cf29','Add timeout to connection handshake','Rin Ito','Yesterday',[9]],
+  ['1db32c8','Add stream decoder benchmarks','Maya Chen','Nov 25',[10]],
+  ['de731b9','Bump relay-engine to v0.9.2','Sam Rivera','Nov 25',[10]],
+  ['914e2ab','Validate request headers at the boundary','Rin Ito','Nov 24',[11]],
+  ['aa983c1','Move connection metrics into transport','Sam Rivera','Nov 24',[12]],
+  ['6c2a8be','Add tracing spans to client requests','Theo Park','Nov 23',[13]],
+  ['f12a091','Clean up the feature flag defaults','Maya Chen','Nov 23',[]]
 ];
 const sampleMessages = {
   orbit:['Add activity filters to the audit view','Keep filter state across route changes','Restore a saved filter on reload','Render activity groups by date','Merge main into the audit branch','Add collection filters to the query key','Refresh view when a date filter changes','Move the navigation model into state','Add dashboard pagination tests','Bump orbit-dashboard to v0.9.2','Validate audit action types','Add structured query state','Update app diagnostics','Clean up unused dashboard flags'],
@@ -302,7 +303,7 @@ function initializeRelayTracking(project,data) {
     let parent=upstream;
     for(const [hash,message] of incoming) {
       data.commits.push({hash,message,author:'Sam Rivera',date:'Nov 26',day:26,authoredAt:'12:00',
-        committedAt:'12:00',parents:[parent],files:[],lane:1,checks:''});
+        committedAt:'12:00',parents:[parent],files:[],checks:''});
       parent=relayRows.length+data.commits.length-1;
     }
     origin.branches[branch]=upstream;
@@ -347,12 +348,12 @@ function rowsFor(project) {
   const data=project.repo;
   if(project.native) return data.rows;
   const files=filesFor(project);
-  const rows=relayRows.map(([hash,message,author,date,lane,parents],index)=>({
+  const rows=relayRows.map(([hash,message,author,date,parents],index)=>({
     hash:project.id==='relay'?hash:((parseInt(hash,16)*(project.id==='orbit'?31:13))>>>0).toString(16).slice(0,7),
     message:sampleMessages[project.id]?.[index]||(project.custom?
       ['Initialize project','Update project configuration','Improve error handling','Add repository documentation'][index%4]:message),
     body:index===0&&sampleCommitBodies[project.id]?'\n'+sampleCommitBodies[project.id]:'',
-    author,date,lane,parents,index,day:date.includes(':')?27:date==='Yesterday'?26:Number(date.slice(4)),
+    author,date,parents,index,day:date.includes(':')?27:date==='Yesterday'?26:Number(date.slice(4)),
     authoredAt:authoredClocks[index],committedAt:committedClocks[index],checks:sampleChecks[index]||'',
     files:index===0?files:files.slice(index%3,index%3+2).filter(item=>item[0]!=='A'),refs:[]
   })).concat(data.commits.map((row,index)=>({...row,index:relayRows.length+index,refs:[]})));
@@ -603,15 +604,15 @@ function searchField(id, label, value = '', glyph = 'search') {
 
 function treeRow(value,label,glyph,depth,current=false) {
   const full=filterLabel('branch',value);
-  const checkout=isBranchRef(value);
+  const branch=isBranchRef(value);
   const {ahead,behind}=value.startsWith('local:')?repo().tracking[value.slice(6)]||{}:{};
   const countLabel=[behind&&`Incoming: ${behind}`,ahead&&`Outgoing: ${ahead}`].filter(Boolean).join(' · ');
   const row=`<button type="button" aria-label="${esc(full)}"${countLabel?` aria-description="${countLabel}"`:''}
-    title="${esc(full)}${checkout?' · Double-click to check out':''}" data-action="branch:${esc(value)}"
-    ${checkout?'data-checkout':''} class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
+    title="${esc(full)}" data-action="branch:${esc(value)}"
+    ${branch?'data-branch-ref':''} class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
     ${icon(glyph,'sm')}<code class="ellipsis">${esc(label)}</code>${countLabel?`<span class="branch-counts" title="${countLabel}" aria-label="${countLabel}">${behind?`<span>↙${behind}</span>`:''}${ahead?`<span>↗${ahead}</span>`:''}</span>`:''}
     ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}</span>`:''}</button>`;
-  if(!checkout) return row;
+  if(!branch) return row;
   const favorite=branchTreeLayout().favoriteBranches.has(value), labelText=favoriteActionLabel(favorite);
   return `<div class="branch-item">${row}<button type="button" class="icon-btn branch-favorite" data-action="branch-favorite:${esc(value)}"
     title="${labelText}" aria-label="${labelText}" aria-pressed="${favorite}">${icon('star','xs')}</button></div>`;
@@ -684,7 +685,7 @@ function branchGroupActions() {
 }
 
 function visibleBranchRefs() {
-  return Array.from($('tree-items').querySelectorAll('[data-checkout]'),row=>row.dataset.action.slice(7));
+  return Array.from($('tree-items').querySelectorAll('[data-branch-ref]'),row=>row.dataset.action.slice(7));
 }
 
 function selectBranchNode(node,modifiers) {
@@ -720,7 +721,7 @@ function selectedBranchRef() {
 function updateBranchSelection() {
   const selectedRefs=new Set(state.selectedBranchRefs);
   for(const row of $('tree-items').querySelectorAll('.tree-row,.tree-label')) {
-    const selected=selectedRefs.size?row.hasAttribute('data-checkout')&&selectedRefs.has(row.dataset.action.slice(7)):
+    const selected=selectedRefs.size?row.hasAttribute('data-branch-ref')&&selectedRefs.has(row.dataset.action.slice(7)):
       row.dataset.action===state.selectedBranchNode;
     row.classList.toggle('selected',selected);
     if(row.classList.contains('tree-group')||row.classList.contains('tree-label')) continue;
@@ -842,7 +843,7 @@ function ancestry(rows, head, firstParent=false) {
     const index=stack.pop();
     if(seen.has(index)||!rows[index]) continue;
     seen.add(index);
-    stack.push(...(firstParent?rows[index].parents.slice(0,1):rows[index].parents));
+    stack.push(...logParents(rows[index],firstParent));
   }
   return seen;
 }
@@ -855,33 +856,23 @@ function logAncestry(rows) {
 }
 
 function dateOrder(a,b) {
-  return (b.stamp||0)-(a.stamp||0)||b.day-a.day||b.committedAt.localeCompare(a.committedAt)||(a.stamp?b.index-a.index:0);
+  return (b.stamp||0)-(a.stamp||0)||b.day-a.day||b.committedAt.localeCompare(a.committedAt)||a.index-b.index;
 }
 function topologicalOrder(rows) {
-  const remainingChildren=new Array(rows.length).fill(0);
-  for(const row of rows) for(const parent of row.parents) remainingChildren[parent]++;
-  const ready=rows.filter(row=>remainingChildren[row.index]===0).sort(dateOrder);
-  const result=[];
-  while(ready.length) {
-    const row=ready.shift();
-    result.push(row);
-    for(const parent of row.parents) if(--remainingChildren[parent]===0) ready.unshift(rows[parent]);
-  }
-  return result;
+  return orderCommitRows(rows,dateOrder,true);
 }
+const orderedLogRows=rows=>orderCommitRows(rows,dateOrder,state.logOptions.sort==='topo');
 
-function visibleRows() {
-  const rows=rowsFor(p());
-  const {sort,filters:{firstParent,noMerges}}=state.logOptions;
+function visibleRows(rows=rowsFor(p()), ordered=orderedLogRows(rows)) {
+  const {firstParent,noMerges}=state.logOptions.filters;
   const head=refIndex(state.branch);
   const ranged=state.branch.startsWith('range:');
   const range=ranged?resolveBranchRange(state.branch.slice(6),rows):null;
   const exclude=range?ancestry(rows,range.left):new Set();
   const reachable=range?ancestry(rows,range.right,firstParent):ranged?new Set():
     head!==undefined||firstParent?ancestry(rows,head??headIndex(),firstParent):logAncestry(rows);
-  const ordered=sort==='topo'?topologicalOrder(rows):[...rows].sort(dateOrder);
   const search=logSearchMatcher();
-  return ordered.filter(row=>reachable.has(row.index)&&!exclude.has(row.index)&&(!noMerges||row.parents.length<2)
+  return ordered.filter(row=>reachable.has(row.index)&&!exclude.has(row.index)&&(!noMerges||!isLogMerge(row))
     &&[row.message,row.hash,...(row.body?[commitMessage(row)]:[]),...row.refs.map(ref=>ref[1])].some(search.test)
     &&(!state.author||row.author===state.author)&&(!state.date||state.date===rowDate(row))
     &&(!state.path||p().native?.paths.get(state.path)?.hits.has(row.oid)||row.files.some(([,path])=>path===state.path||path.startsWith(state.path+'/'))));
@@ -894,7 +885,7 @@ function displayRows(rows) {
   for(const row of all) if(reachable.has(row.index)) {
     for(const parent of row.parents) children.set(parent,(children.get(parent)||0)+1);
   }
-  const linear=row=>row.parents.length===1&&!row.refs.length&&children.get(row.index)===1;
+  const linear=row=>row.parents.length===1&&!isLogMerge(row)&&!row.refs.length&&children.get(row.index)===1;
   const byIndex=new Map(rows.map(row=>[row.index,row]));
   const hidden=new Set();
   const result=[];
@@ -905,60 +896,13 @@ function displayRows(rows) {
       continue;
     }
     const run=[row.hash];
-    for(let parent=byIndex.get(row.parents[0]);parent&&parent.lane===row.lane&&linear(parent);parent=byIndex.get(parent.parents[0])) {
+    for(let parent=byIndex.get(row.parents[0]);parent&&linear(parent);parent=byIndex.get(parent.parents[0])) {
       hidden.add(parent.index);
       run.push(parent.hash);
     }
     result.push(run.length>1?{...row,folded:run}:row);
   }
   return result.every(row=>row.folded)?rows:result;
-}
-const laneX = [19,36,53];
-const laneColors = ['var(--graph-primary)','var(--graph-main)','var(--graph-topic)'];
-function graphFor(rows) {
-  const all = rowsFor(p());
-  const positions = new Map(rows.map((row,i)=>[row.index,i]));
-  const parentsOf=row=>state.logOptions.filters.firstParent?row.parents.slice(0,1):row.parents;
-  function nextVisible(parent) {
-    const targets=[];
-    const seen=new Set();
-    const pending=[parent];
-    while(pending.length) {
-      const index=pending.pop();
-      if(seen.has(index)) continue;
-      seen.add(index);
-      if(positions.has(index)) targets.push(index);
-      else pending.push(...parentsOf(all[index]));
-    }
-    return targets;
-  }
-  const edges = rows.flatMap((row,start)=>{
-    const targets=[...new Set(parentsOf(row).flatMap(nextVisible))];
-    return targets.map((target,index)=>{
-      const lane=row.lane, endLane=all[target].lane, end=positions.get(target);
-      return {start,end,lane,endLane,color:laneColors[index?endLane:lane],turn:index?start:end-1};
-    }).filter(edge=>edge.end>edge.start);
-  });
-  return rows.map((row,index)=>{
-    const parts = edges.filter(edge=>index>=edge.start&&index<=edge.end).map(({start,end,lane,endLane,color,turn})=>{
-      const x=laneX[lane], z=laneX[endLane];
-      const top=index===start?14.5:0, bottom=index===end?14.5:29;
-      if(!state.logOptions.show.longEdges&&end-start>2) {
-        if(index===start) return `<path d="M${x} 14.5v12m-3-4 3 4 3-4" stroke="${color}"/>`;
-        if(index===end) return `<path d="M${z} 14.5V3m-3 4 3-4 3 4" stroke="${color}"/>`;
-        return '';
-      }
-      if (x===z || index!==turn) {const here=index<=turn?x:z;return `<line x1="${here}" y1="${top}" x2="${here}" y2="${bottom}" stroke="${color}"/>`;}
-      return `<path d="M${x} ${top} C${x} ${top+9} ${z} ${bottom-9} ${z} ${bottom}" stroke="${color}"/>`;
-    });
-    const x=laneX[row.lane], color=laneColors[row.lane];
-    const node = row.folded
-      ? `<rect x="${x-3}" y="4" width="6" height="21" rx="2" fill="var(--canvas)"/><path d="M${x} 4v21" stroke="${color}" stroke-dasharray="2 3"/>`
-      : row.index===headIndex()
-        ? `<circle cx="${x}" cy="14.5" r="5.5" fill="var(--canvas)" stroke="${color}" stroke-width="1.25"/><circle cx="${x}" cy="14.5" r="2.25" fill="${color}"/>`
-        : `<circle cx="${x}" cy="14.5" r="2.75" fill="${color}" stroke="var(--canvas)" stroke-width=".7"/>`;
-    return `<svg class="graph" aria-hidden="true" viewBox="0 0 104 29" preserveAspectRatio="xMinYMin slice">${parts.join('')}${node}</svg>`;
-  });
 }
 function getLogColumns() {
   const {order,visible}=getColumnLayout();
@@ -1180,9 +1124,15 @@ function renderRows() {
   const invalid=Boolean(logSearchMatcher().invalid);
   $('log-search').setAttribute('aria-invalid',invalid);
   $('log-search-error').hidden=!invalid;
-  const commits=visibleRows();
+  const all=rowsFor(p());
+  const ordered=orderedLogRows(all);
+  const commits=visibleRows(all,ordered);
   const rows=displayRows(commits);
-  const graphs=graphFor(rows);
+  const graph=buildCommitGraph(ordered,rows,{
+    firstParent:state.logOptions.filters.firstParent,longEdges:state.logOptions.show.longEdges,head:headIndex()
+  });
+  const table=$('log-table'), model=p().native;
+  table.style.setProperty('--graph-width',graph.width+'px');
   const columns=getLogColumns();
   const selectable=rows.filter(row=>!row.folded);
   const available=new Set(selectable.map(row=>row.hash));
@@ -1195,22 +1145,23 @@ function renderRows() {
     }
   }
   const selection=new Set(state.selectedHashes);
-  const currentBranch=ancestry(rowsFor(p()),headIndex());
+  const currentBranch=ancestry(all,headIndex());
   const {highlight}=state.logOptions;
-  const render=(start,end)=>rows.slice(start,end).map((row,offset)=>{
-    const index=start+offset;
-    const graph=`<span class="log-graph-cell">${graphs[index]}</span>`;
-    if(row.folded) return `<button type="button" class="commit-row log-cols" data-action="expand-run:${row.hash}" title="Expand ${row.folded.length} commits">${graph}<span class="fold-message">${icon('right','xs')}${row.folded.length} commits collapsed</span></button>`;
-    const isCurrent=currentBranch.has(row.index);
-    const isSelected=selection.has(row.hash);
-    const dimmed=(highlight.merges&&row.parents.length>1)||(highlight.unpicked&&!isCurrent);
-    const classes=[
-      isSelected?'selected':'',highlight.current&&isCurrent?'branch-highlight':'',
-      highlight.mine&&row.author==='Maya Chen'?'my-commit':'',dimmed?'muted-commit':''
-    ].join(' ');
-    return `<button type="button" class="commit-row log-cols ${classes}" data-action="commit:${row.hash}" aria-pressed="${isSelected}" title="${esc(row.message)} · ${row.hash}">${graph}${columns.map(id=>renderLogCell(row,id)).join('')}</button>`;
-  }).join('');
-  const table=$('log-table'), model=p().native;
+  const render=(start,end)=>{
+    const diagrams=graph.render(start,end);
+    return rows.slice(start,end).map((row,offset)=>{
+      const diagram=`<span class="log-graph-cell">${diagrams[offset]}</span>`;
+      if(row.folded) return `<button type="button" class="commit-row log-cols" data-action="expand-run:${row.hash}" title="Expand ${row.folded.length} commits">${diagram}<span class="fold-message">${icon('right','xs')}${row.folded.length} commits collapsed</span></button>`;
+      const isCurrent=currentBranch.has(row.index);
+      const isSelected=selection.has(row.hash);
+      const dimmed=(highlight.merges&&isLogMerge(row))||(highlight.unpicked&&!isCurrent);
+      const classes=[
+        isSelected?'selected':'',highlight.current&&isCurrent?'branch-highlight':'',
+        highlight.mine&&row.author==='Maya Chen'?'my-commit':'',dimmed?'muted-commit':''
+      ].join(' ');
+      return `<button type="button" class="commit-row log-cols ${classes}" data-action="commit:${row.hash}" aria-pressed="${isSelected}" title="${esc(row.message)} · ${row.hash}">${diagram}${columns.map(id=>renderLogCell(row,id)).join('')}</button>`;
+    }).join('');
+  };
   if(rows.length&&model) {
     table.nativeRows={render,count:rows.length,indices:new Map(rows.map((row,index)=>[row.hash,index]))};
     renderLogWindow(table);
@@ -2150,8 +2101,7 @@ function renderLog() {
       ${toggleAttrs('Expand Branches',false,'left-panel')} ${leftVisible()?'hidden':''}>${icon('right','sm')}<span>Branches</span></button>
     <section class="pane center" aria-label="Commit timeline"><div class="log" id="log">${filters()}
       <div class="log-table" id="log-table"><div class="table-head log-cols" id="log-head"></div><div id="log-rows"></div></div>
-      <div class="log-footer"><span id="log-count" aria-live="polite"></span>${p().native?'<button type="button" class="btn log-load" id="load-log-page" data-action="load-log-page">Load more</button>':''}<span class="spacer"></span>
-        <span class="legend">${['Primary lane','Main lane','Topic lane'].map((label,index)=>`<span><i style="--legend-color:${laneColors[index]}"></i>${label}</span>`).join('')}</span></div>
+      <div class="log-footer"><span id="log-count" aria-live="polite"></span>${p().native?'<button type="button" class="btn log-load" id="load-log-page" data-action="load-log-page">Load more</button>':''}</div>
     </div><section class="diff" id="diff-dock" aria-label="File diff"></section></section>
     <aside class="pane inspector" id="right-panel" aria-label="Log Inspector" ${rightVisible()?'':'hidden'}>
       <div class="inspector-body" id="inspector-content"></div></aside>${workspaceSplitters(leftVisible(),rightVisible())}`;
@@ -2640,7 +2590,7 @@ function appendCommit(message,parents,entries=[],author='You') {
   const patches=Object.fromEntries(entries.map(entry=>[entry.item[1],entry.hunks.map(hunk=>hunk.lines)]));
   const files=entries.map(entry=>[entry.item[0],entry.item[1],...lineTotals(entry)]);
   data.commits.push({hash,message:headline.trim(),body:body.join('\n'),author,date:now.toLocaleDateString('en-US',{month:'short',day:'numeric'}),
-    stamp,day:now.getDate(),authoredAt:time,committedAt:time,parents,files,patches,lane:0,checks:''});
+    stamp,day:now.getDate(),authoredAt:time,committedAt:time,parents,files,patches,checks:''});
   return relayRows.length+data.commits.length-1;
 }
 
@@ -4491,7 +4441,7 @@ function selectCommit(hash, scroll=false, modifiers={}) {
   if(!visibleRows().some(row=>row.hash===hash)) {
     Object.assign(state,{branch:'all',author:'',date:'',path:'',q:''});
     const filters=state.logOptions.filters;
-    if(target.parents.length>1) filters.noMerges=false;
+    if(isLogMerge(target)) filters.noMerges=false;
     if(filters.firstParent&&!ancestry(rows,headIndex(),true).has(target.index)) filters.firstParent=false;
     renderLog();
   }
@@ -5116,10 +5066,8 @@ document.addEventListener('dblclick',event=>{
   if(event.target.closest('#diff-window-header')&&!event.target.closest('button')) {
     void toggleDiffFullscreen(false);return;
   }
-  const branch=event.target.closest('[data-checkout]');
   const file=event.target.closest('.file-row');
-  if(branch&&!event.ctrlKey&&!event.shiftKey&&!event.metaKey) checkout(branch.dataset.action.slice(7));
-  else if(file) openDiffWindow(true);
+  if(file) openDiffWindow(true);
 });
 
 document.addEventListener('input',event=>{
@@ -5223,7 +5171,7 @@ function workspaceKeydown(event) {
   if(target.matches('input,textarea,select,[contenteditable]')||target.closest('#console-drawer')||control||event.metaKey||event.ctrlKey) return;
   if(!event.altKey&&/^[1-4]$/.test(key)) {event.preventDefault();switchView(tabs[Number(key)-1][0]);$('workspace').focus();return;}
   if(state.tab==='log') {
-    if(target.matches('[data-checkout]')&&key==='Delete') {
+    if(target.matches('[data-branch-ref]')&&key==='Delete') {
       event.preventDefault();
       if(!state.selectedBranchRefs.length) selectBranchNode(target.dataset.action);
       updateBranchSelection();openBranchDelete(state.selectedBranchRefs);return;

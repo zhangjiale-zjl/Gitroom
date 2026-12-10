@@ -20,7 +20,8 @@
   --syntax-comment: #595959; --syntax-name: #305981;
   --hunk-bg: #f4f4f5; --hunk-active-bg: #eaeaec; --hunk-marker: var(--focus);
   --select-bg: var(--panel);
-  --graph-primary: #64646a; --graph-main: #4a785c; --graph-topic: #86643a;
+  --graph-green: #287b4e; --graph-amber: #9b641e; --graph-violet: #7650ad; --graph-teal: #227d80;
+  --graph-rose: #ad467f; --graph-blue: #3b63ad; --graph-copper: #ad5040;
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -42,7 +43,8 @@
   --syntax-comment: var(--muted); --syntax-name: #aebbc4;
   --hunk-bg: #1f1f1f; --hunk-active-bg: #282828; --hunk-marker: #d4d4d4;
   --select-bg: #282828;
-  --graph-primary: #c4c4c4; --graph-main: #6fa887; --graph-topic: #b8976a;
+  --graph-green: #61b986; --graph-amber: #d3a257; --graph-violet: #ad8ee3; --graph-teal: #58b9b3;
+  --graph-rose: #d47da9; --graph-blue: #77a2e7; --graph-copper: #df8e78;
 }
 * {box-sizing: border-box}
 [hidden] {display: none !important}
@@ -218,8 +220,10 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .commit-row:hover {--log-row-overlay: var(--hover)}
 .commit-row.selected {--log-row-overlay: var(--selected); color: var(--active-text)}
 .commit-row.selected .log-graph-cell {box-shadow: inset 2px 0 var(--focus)}
-.graph {width: var(--graph-width); height: 29px}
-.graph :is(line,path) {fill: none; stroke-width: 1.25}
+.graph {display: block; width: 100%; height: 29px}
+.graph-edge {fill: none; stroke-width: 1.35; stroke-linejoin: miter}
+.graph-node {stroke: var(--canvas); stroke-width: .65}
+.graph-head {stroke-width: 1.45}
 .row-main, .log-refs {display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden}
 .row-main {padding: 0 7px}
 .log-refs {max-width: 64%; flex-shrink: 1}
@@ -240,9 +244,6 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .ref.head .icon {color: var(--active-text)}
 .ref.tag {color: var(--ref-tag-text); background: var(--ref-tag-bg)}
 .log-footer {display: flex; align-items: center; gap: 8px; min-height: 25px; padding: 0 9px; background: var(--chrome); color: var(--quiet); font-size: 11px}
-.legend {display: flex; gap: 9px}
-.legend span {display: flex; align-items: center; gap: 4px; white-space: nowrap}
-.legend i {width: 6px; height: 6px; border-radius: 50%; background: var(--legend-color)}
 .pane-splitter {position: relative; z-index: 4; touch-action: none; user-select: none; flex: none}
 .pane-splitter.vertical {width: 9px; cursor: col-resize}
 .pane-splitter.horizontal {height: 8px; cursor: row-resize}
@@ -501,7 +502,7 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
   .topbar {gap: 4px; padding-inline: 5px}
   .sync-actions {padding-inline: 2px}
   .branch-quick {max-width: 146px}
-  .console-toggle .label, .legend {display: none}
+  .console-toggle .label {display: none}
   .resizable-workspace {--default-left: 190px; --default-right: 213px}
 }
 @media (max-width: 700px) {

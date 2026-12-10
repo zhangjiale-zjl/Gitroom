@@ -22,6 +22,8 @@
 
 顶部的分支切换菜单按分支前缀分组，并展开当前分支所在目录。**Log → Branch** 按本地分支、远端和标签分组。**Log → Path** 可选单文件，也可筛选整个目录的提交。Diff 文件选择、Stashes 文件列表、Changelists 文件分配、Shelf 文件选择、冲突文件和 Submodules 均按路径分组。原型中的文件比较列表也按路径分组。
 
+**Log → Graph** 用彩色轨道显示已加载提交的分岔和合并，轨道之间用斜直线连接。分支较多时自动调整图列宽度。支持按提交时间或拓扑顺序浏览，以及第一父链和隐藏合并提交等筛选。分支树用于选择和筛选，切换工作分支使用分支右键菜单的 **Checkout** 或顶部的分支菜单。
+
 Log 右侧的 **Changed files** 默认按目录分组。点击文件夹按钮可切换平铺列表，选择按项目保存。目录树的双箭头按钮可全部展开或全部折叠。**Changes** 的按钮同时控制 Staged 和 Unstaged，**Changed files** 的按钮控制所选提交的文件列表。也可在分支栏、分支与路径下拉菜单、Diff 文件选择和按目录组织的文件对话框中批量操作。
 
 在 **Log → Changed files**、**Changes** 或 **Stashes** 选择 PNG、JPEG 或 WebP 图片，可在停靠、浮动或全屏 Diff 中并排查看。**Changes** 的 **Staged** 对比 HEAD 与暂存区，**Unstaged** 对比暂存区与工作树。**Stashes** 对比 stash 的基准提交与保存内容，包含 stash 中的未跟踪图片。两侧支持 **Fit** 和 **100%**，新增或删除的图片只显示存在的一侧。预览按需读取，每侧最多 8 MiB、8,388,608 像素，单边最长 8192 像素。
@@ -66,6 +68,6 @@ npm run tauri build -- --no-bundle
 
 在项目根目录运行 `node tests/desktop.cjs Gitroom.exe`，可在独立的 Windows 桌面验收真实 WebView2、临时工作树和本地远端。系统托盘和实际资源管理器窗口由 `node tests/desktop.cjs Gitroom.exe --interactive` 在当前桌面验收。
 
-设置窗口和最近项目二级菜单的交互与样式由 `src/settings-view.js`、`src/settings.css`、`src/recent-projects.js` 和 `src/recent-projects.css` 维护，目录树逻辑位于 `src/directory-tree.js`。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
+设置窗口和最近项目二级菜单的交互与样式由 `src/settings-view.js`、`src/settings.css`、`src/recent-projects.js` 和 `src/recent-projects.css` 维护。目录树和提交图分别由 `src/directory-tree.js` 和 `src/commit-graph.js` 维护。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。

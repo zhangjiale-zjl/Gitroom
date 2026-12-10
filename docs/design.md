@@ -50,7 +50,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 
 展开的 Branches 面板从左到右排列 32px 图标工具条与可伸缩的分支树。`Collapse Branches` 将面板收起为 `> Branches` 竖条，单击竖条展开。导航栏的左栏开关可在两种状态间切换。工具条宽度在拖动分隔线时保持 32px。两种侧条都使用主题变量，右侧为 1px 的 `var(--line)`，收藏星标使用 `var(--gold)`。
 
-`All branches` 和 `HEAD (Current Branch)` 快捷项位于 Local 上方，分别显示完整 Log 和当前 HEAD 的历史。单击引用会选中树节点并应用筛选，右键单独更新树节点选择。使用工具条取消筛选后，所选节点继续作为操作目标。当前本地分支显示勾选。本地分支名右侧按跟踪状态显示 `↙<behind>` 和 `↗<ahead>`，为零的计数隐藏。`relay-engine` 初始显示 `feat/stream-cache` 的 `↙1 ↗3`、`main` 的 `↙2`、`release/0.9` 的 `↙1` 和 `fix/retry-budget` 的 `↗1`。双击本地分支执行 Checkout，双击远端分支会创建同名本地跟踪分支或切换到已有分支。
+`All branches` 和 `HEAD (Current Branch)` 快捷项位于 Local 上方，分别显示完整 Log 和当前 HEAD 的历史。单击引用会选中树节点并应用筛选，右键单独更新树节点选择。使用工具条取消筛选后，所选节点继续作为操作目标。当前本地分支显示勾选。本地分支名右侧按跟踪状态显示 `↙<behind>` 和 `↗<ahead>`，为零的计数隐藏。`relay-engine` 初始显示 `feat/stream-cache` 的 `↙1 ↗3`、`main` 的 `↙2`、`release/0.9` 的 `↙1` 和 `fix/retry-budget` 的 `↗1`。切换分支使用顶部菜单或分支右键的 `Checkout`。检出远端分支时创建同名本地跟踪分支或切换到已有分支。
 
 | 工具条 | 操作 |
 | --- | --- |
@@ -74,6 +74,7 @@ Branches 默认按 `/` 逐级聚合，例如 `Local → feat → stream-cache`�
 
 ### Log 搜索、筛选与选择
 
+- `Graph` 根据已加载提交的父提交关系绘制彩色轨道，分岔和合并处用斜直线连接，图列随轨道数调整宽度。提交时间和拓扑顺序都将子提交排在父提交之前。筛选或折叠后，图继续连接可见的祖先提交。
 - `Text or hash` 匹配提交消息、哈希和引用名。放大镜打开 `Search history`。按 Enter 或停止输入 300 ms 后记录非空搜索词，去重并保留该项目最近八条。选择记录即回填搜索，`Clear search history` 清除记录。
 - 搜索框右侧的 `.*` 启用正则，`Cc` 启用区分大小写。按钮通过 `aria-pressed` 表示状态。非法正则显示错误提示，输入框设置 `aria-invalid="true"`，Log 显示空结果，修正语法后即时恢复。
 - `Branch` 菜单末尾的 `Branch expression…` 接受 `main..feat/stream-cache`、`main..HEAD` 等表达式。Log 显示右端可达、左端不可达的提交，并可组合其他筛选。启用 `First-parent history` 时右端沿第一父链浏览。筛选胶囊显示表达式，`Clear` 清除文本、分支、作者、日期和路径条件。
@@ -215,7 +216,7 @@ V1 的 Console 是 Git 命令日志。后端以操作 ID、工作区 ID、会话
 ## 原型验收
 
 1. 在浏览器打开 HTML，核对顶栏和四个一级视图。切换三个示例项目，用鼠标中键分别关闭非当前项目和当前项目，确认最后一个项目标签卡始终保留。用加号找回关闭的项目，再按路径登记自定义项目。拖动 Log 列标题、列边界和各面板分隔线，刷新后确认项目和布局可恢复。
-2. 在 `relay-engine` 检查分支胶囊与 Pull / Push 徽标。依次执行 Fetch、Push、Pull，确认 Console 中有对应 Git 命令和结果，同时检查 Ahead、Behind 与 Log 更新。单击 Log 分支确认树节点选中和筛选生效，双击执行 Checkout。通过分支胶囊新建分支，核对分支与状态栏路径提示。
+2. 在 `relay-engine` 检查分支胶囊与 Pull / Push 徽标。依次执行 Fetch、Push、Pull，确认 Console 中有对应 Git 命令和结果，同时检查 Ahead、Behind 与 Log 更新。单击 Log 分支确认树节点选中和筛选生效，再从分支右键菜单执行 `Checkout` 并核对 HEAD。通过分支胶囊新建分支，核对分支与状态栏路径提示。
 3. 在 `Text or hash` 搜索 `reuse`，打开 `Cc` 确认只匹配原大小写；关闭后用 `.*` 搜索 `^Reuse.*decoder$`，再输入 `[`，核对错误提示、`aria-invalid="true"` 与空结果。分别以 Enter 和暂停输入记录搜索，从放大镜菜单回填、检查八条上限，再清除历史。组合作者、日期或路径筛选，使用 Clear 回到完整列表。通过 `j / k`、方向键移动提交，用 `/` 聚焦搜索。
 4. 在 Log 打开 `src/transport/stream.rs`，确认文件按钮显示文件名与序号，Hunk 导航区显示 `↑ / ↓` 和 `1 / 3`。打开文件菜单检查目录、勾选与焦点，分别用鼠标和 `↑ / ↓`、`Enter` 选择文件，用 `Esc` 关闭菜单并返回文件按钮。回到 `stream.rs`，连续单击 Hunk 导航的 `↓` 到 `3 / 3`，再单击滚底，双击 `↓` 打开 `buffer.rs` 的 `1 / 1`，双击 `↑` 回到 `stream.rs` 的 `3 / 3`。检查首尾文件的边界滚动、按钮提示及 `[ / ]`、`Alt+↑ / Alt+↓`。在浮窗与全屏重复菜单选择和边界操作，检查 Split 和 Unified 的行内差异与横向滚动，再验证浮窗拖动、缩放和回嵌。
 5. 在 Changes 中选择未暂存的 `stream.rs`，先暂存一个 Hunk，检查文件同时出现在两组，并验证边界双击按 Staged / Unstaged 的展示顺序切换。切到 Staged，取消暂存该 Hunk。用工具栏和 `Space` 验证文件暂存，确认 Discard 仅删除所选文件的未暂存改动。将部分改动暂存后填写消息并用 `Ctrl+Enter` 提交，检查提交内容、变更计数、草稿和 Console。再用按钮完成一次提交。

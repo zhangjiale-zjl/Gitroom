@@ -22,8 +22,9 @@ export function buildRepository(snapshot: Snapshot, commits: Commit[], files: Fi
     const date = new Date(commit.committed * 1000);
     return {
       ...commit, hash: commit.oid, date: dayFormat.format(date), authoredAt: timeFormat.format(commit.authored * 1000),
-      committedAt: timeFormat.format(date), stamp: commit.committed, day: date.getDate(), index, lane: 0,
-      parents: commit.parents.flatMap(oid => indices.has(oid) ? [indices.get(oid)!] : []), parentOids: commit.parents,
+      committedAt: timeFormat.format(date), stamp: commit.committed, day: date.getDate(), index,
+      parents: commit.parents.flatMap(oid => indices.has(oid) ? [indices.get(oid)!] : []),
+      parentOids: commit.parents, firstParent: indices.get(commit.parents[0]),
       checks: '', files: files.get(commit.oid) ?? [], refs: [] as [string, string][],
     };
   });

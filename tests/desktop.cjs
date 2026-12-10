@@ -987,7 +987,7 @@ async function run() {
       for(const [index,name] of batch.entries()) git(repo,'branch','--no-track',name,index===0?statsBase:statsHead);
       git(repo,'push','origin',...batch.map(name=>'refs/heads/'+name+':refs/heads/'+name));
       await waitText('#tree-items','batch');
-      const selected = () => evaluate(`[...document.querySelectorAll('#tree-items [data-checkout].selected')].map(row=>row.dataset.action.slice(7))`);
+      const selected = () => evaluate(`[...document.querySelectorAll('#tree-items [data-branch-ref].selected')].map(row=>row.dataset.action.slice(7))`);
       const refs = batch.map(name=>'remote:origin:'+name);
       const branchMenu = (name) => click(remoteRow(name),1,0,'right');
       await click(remoteRow(batch[0]));
@@ -1928,6 +1928,140 @@ async function run() {
       console.log('PASS Recent projects opens on hover, supports keyboard navigation and reopens project history');
     }
     await verifyRecentProjectsMenu();
+
+    async function verifyCommitGraph() {
+      const graphRepo = path.join(base, 'commit-graph');
+      fs.mkdirSync(graphRepo);
+      git(graphRepo, 'init', '-b', 'main');
+      const tree = git(graphRepo, 'write-tree').trim();
+      const later = '2025-03-04T12:00:00Z', same = '2025-03-02T12:00:00Z';
+      const names = ['Mainline', 'Amber', 'Violet', 'Teal', 'Rose', 'Blue'];
+      const commit = (message, parents = [], date = same) => execFileSync('git', [
+        'commit-tree', tree, ...parents.flatMap(oid => ['-p', oid]), '-m', message,
+      ], {
+        cwd: graphRepo, encoding: 'utf8', windowsHide: true,
+        env: { ...gitEnv, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      }).trim();
+      const root = commit('Shared root', [], later);
+      const arms = names.map(name => commit(name + ' branch', [root]));
+      const merge = commit('Merge six branches', arms);
+      const head = commit('Commit graph fixture', [merge]);
+      const localBranch = 'graph-local', remoteBranch = 'graph-remote';
+      git(graphRepo, 'update-ref', 'refs/heads/main', head);
+      git(graphRepo, 'branch', localBranch, arms[0]);
+      git(graphRepo, 'remote', 'add', 'origin', pathToFileURL(remote).href);
+      git(graphRepo, 'update-ref', 'refs/remotes/origin/' + remoteBranch, arms.at(-1));
+      await activate('.brand');
+      await activate(menuAction('path'));
+      await evaluate(`document.querySelector('#operation-form [name=path]').value = ${JSON.stringify(graphRepo)}`);
+      await click('#dialog button[type=submit]');
+      await waitText('#log-rows', 'Commit graph fixture');
+
+      const geometry = () => evaluate(`Array.from(document.querySelectorAll('#log-rows .commit-row'), row => {
+        const svg = row.querySelector('svg.graph');
+        const box = svg.viewBox.baseVal;
+        const edges = Array.from(svg.querySelectorAll('.graph-edge'), edge => {
+          const path = edge.getAttribute('d');
+          const commands = path.match(/[a-z]/gi).join('');
+          const start = edge.getPointAtLength(0);
+          const end = edge.getPointAtLength(edge.getTotalLength());
+          const style = getComputedStyle(edge);
+          const [, diagonalTop, diagonalX, diagonalBottom] = path.match(/V([^L]+)L([^ ]+) ([^V]+)V/) ?? [];
+          const rise = Number(diagonalBottom) - Number(diagonalTop);
+          const run = Number(diagonalX) - start.x;
+          const slope = rise > 0 && run !== 0 ? run / rise : null;
+          return {
+            color: style.stroke,
+            startsAtDot: start.y === box.height / 2,
+            endsAtDot: end.y === box.height / 2,
+            topLane: start.y === 0 ? start.x : null,
+            bottomLane: end.y === box.height ? end.x : null,
+            slope,
+            straight: (commands === 'MV' || (commands === 'MVLV' && slope !== null)) && style.strokeLinejoin === 'miter',
+            fits: edge.getBBox().x + edge.getBBox().width <= box.width,
+          };
+        });
+        return { oid: row.dataset.action.slice('commit:'.length), edges,
+          width: svg.clientWidth, x: svg.querySelector('circle').cx.baseVal.value };
+      })`);
+      const setGraphOption = async (type, option) => {
+        await activate(actionSelector(type === 'show' ? 'log-view' : 'log-graph'));
+        await activate(menuAction(type + ':' + option));
+        await menuKey('Escape', 27);
+      };
+      for (const sort of ['date', 'topo']) {
+        await setGraphOption('graph', sort);
+        const points = await geometry();
+        const join = points.find(point => point.oid === root);
+        const fork = points.find(point => point.oid === merge);
+        assert.equal(points[0].oid, head);
+        assert.equal(points.at(-1).oid, root);
+        assert.equal(fork.edges.filter(edge => edge.startsAtDot).length, arms.length);
+        assert.equal(join.edges.filter(edge => edge.endsAtDot).length, arms.length);
+        assert.equal(new Set(fork.edges.filter(edge => edge.startsAtDot).map(edge => edge.color)).size, arms.length);
+        for (const point of [fork, join]) {
+          const slopes = point.edges.flatMap(edge => edge.slope === null ? [] : [edge.slope]);
+          assert.equal(slopes.length, arms.length - 1);
+          assert.equal(new Set(slopes).size, slopes.length);
+        }
+        const rowLanes = (point, key) => point.edges.flatMap(edge => edge[key] === null ? [] : [edge.color + ':' + edge[key]]).sort();
+        for (let index = 1; index < points.length; index++) {
+          assert.deepEqual(rowLanes(points[index - 1], 'bottomLane'), rowLanes(points[index], 'topLane'));
+        }
+        const sideNodes = points.filter(point => arms.includes(point.oid));
+        assert.equal(new Set(sideNodes.map(point => point.x)).size, arms.length);
+        assert.ok(points.every(point => point.x < point.width && point.edges.every(edge => edge.fits && edge.straight)));
+      }
+      const edgeCount = async () => (await geometry()).flatMap(point => point.edges).length;
+      const fullEdges = await edgeCount();
+      await setGraphOption('show', 'longEdges');
+      assert.ok(await edgeCount() < fullEdges);
+      await setGraphOption('show', 'longEdges');
+      await setGraphOption('graph', 'noMerges');
+      let points = await geometry();
+      assert.ok(points.every(point => point.oid !== merge));
+      assert.equal(points[0].edges.filter(edge => edge.startsAtDot).length, arms.length);
+      await setGraphOption('graph', 'noMerges');
+      await setGraphOption('graph', 'firstParent');
+      points = await geometry();
+      assert.deepEqual(points.map(point => point.oid), [head, merge, arms[0], root]);
+      assert.equal(new Set(points.map(point => point.x)).size, 1);
+      await setGraphOption('graph', 'firstParent');
+      console.log('PASS six parent paths join through straight diagonals and continuous lanes in both Log orders');
+
+      const local = actionSelector('branch:local:' + localBranch);
+      const remoteRef = actionSelector('branch:remote:origin:' + remoteBranch);
+      const doubleClick = 2;
+      const checkoutRequests = await evaluate(`(async () => {
+        const originalFetch = window.fetch;
+        const requests = [];
+        window.fetch = (input, options) => {
+          if (String(input).endsWith('/repository_action')) requests.push(JSON.parse(options.body).action.kind);
+          return originalFetch.call(window, input, options);
+        };
+        for (const selector of ${JSON.stringify([local, remoteRef])}) {
+          document.querySelector(selector).dispatchEvent(new MouseEvent('dblclick', {bubbles:true,detail:${doubleClick}}));
+        }
+        await new Promise(requestAnimationFrame);
+        window.fetch = originalFetch;
+        return requests;
+      })()`);
+      assert.deepEqual(checkoutRequests, []);
+      const branchName = () => git(graphRepo, 'symbolic-ref', '--short', 'HEAD').trim();
+      assert.equal(branchName(), 'main');
+      assert.equal(git(graphRepo, 'branch', '--list', remoteBranch).trim(), '');
+      await activate(local);
+      await waitText('.filters [data-action="filter:branch"]', localBranch);
+      await click(local, 1, 0, 'right');
+      await activate(menuAction('checkout-ref:local:' + localBranch));
+      await until(() => branchName() === localBranch, 'branch context menu checks out the target');
+      await waitText('.branch-quick', localBranch);
+      await activate('.branch-quick');
+      await activate(menuAction('checkout:main'));
+      await until(() => branchName() === 'main', 'top branch menu checks out main');
+      console.log('PASS branch double-click leaves HEAD and local refs intact, explicit checkout stays available');
+    }
+    await verifyCommitGraph();
     assert.deepEqual(exceptions, []);
     if (process.platform === 'win32' && interactive) {
       execFileSync('powershell.exe', [
