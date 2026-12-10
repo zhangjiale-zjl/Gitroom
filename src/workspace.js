@@ -8,6 +8,8 @@ import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects'
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
+import { chooseLogOption, readLogOptions } from './log-preferences';
+import { scheduleDesktopSave } from './desktop-session';
 import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
@@ -175,7 +177,7 @@ const logColumnDefs={
   checks:{label:'Checks',width:'var(--log-check-width,88px)',min:47,max:600},
   root:{label:'Root',width:'var(--log-root-width,110px)',min:46,max:600}
 };
-const defaultColumnVisibility={author:true,date:true,hash:false,checks:false,root:false};
+const defaultColumnVisibility={author:true,date:true,hash:true,checks:false,root:false};
 const projectColumnLayouts=new Map();
 function constrainColumnWidth(id,width) {
   const {min,max}=logColumnDefs[id];
@@ -209,7 +211,11 @@ const projectChangesLayouts = new Map();
 const projectViews = new Map();
 const historyKey = 'gitroom-prototype:projects';
 
-function newProjectView() {
+function newLogViewOptions(project) {
+  return {...readLogOptions(projectLogPreferences.get(project)?.options),expandedRuns:new Set()};
+}
+
+function newProjectView(project) {
   return {
     tab:'log', hash:'', selectedHashes:[], selectionAnchor:'', file:'', changeSide:'working',
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
@@ -217,11 +223,7 @@ function newProjectView() {
     diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
     logScroll:{top:0,left:0}, hideLeft:false, hideRight:false, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
-    logOptions:{
-      sort:'date', filters:{firstParent:false,noMerges:false}, fold:false, expandedRuns:new Set(),
-      show:{compact:true,tags:true,longEdges:true,commitTime:false,refsLeft:true},
-      highlight:{mine:true,merges:true,current:true,unpicked:false}
-    }
+    logOptions:newLogViewOptions(project)
   };
 }
 
@@ -381,7 +383,7 @@ function branchTreeLayout() {
 
 function logPreferences(project=state.project) {
   if(!projectLogPreferences.has(project)) projectLogPreferences.set(project,{
-    searchHistory:[],groupCommitFiles:true,collapsedDirectories:[]
+    searchHistory:[],groupCommitFiles:true,collapsedDirectories:[],options:readLogOptions()
   });
   return projectLogPreferences.get(project);
 }
@@ -422,7 +424,8 @@ function loadProjects(saved) {
       if(logPrefs) {
         const strings=list=>Array.isArray(list)?list.filter(value=>typeof value==='string'):[];
         projectLogPreferences.set(id,{searchHistory:strings(logPrefs.searchHistory).slice(0,8),
-          groupCommitFiles:logPrefs.groupCommitFiles!==false,collapsedDirectories:strings(logPrefs.collapsedDirectories)});
+          groupCommitFiles:logPrefs.groupCommitFiles!==false,collapsedDirectories:strings(logPrefs.collapsedDirectories),
+          options:readLogOptions(logPrefs.options)});
       }
       const branchLayout=saved.branchLayouts?.[id];
       if(branchLayout) projectBranchLayouts.set(id,{groupBranches:branchLayout.groupBranches!==false,
@@ -442,10 +445,11 @@ function loadProjects(saved) {
     const open=Array.isArray(saved.open)?saved.open:state.openProjects;
     state.openProjects=[...new Set(open.filter(id=>known.has(id)))];
     if(!state.openProjects.includes(state.project)) state.openProjects.push(state.project);
+    state.logOptions=newLogViewOptions(state.project);
   } catch { /* File URL storage depends on browser settings. */ }
 }
 
-function saveProjects() {
+function saveProjects(immediate=false) {
   try {
     const preferences={
       project:state.project,open:state.openProjects,age:state.age,pin:[...state.pin],theme:currentThemeMode(),
@@ -458,7 +462,7 @@ function saveProjects() {
     };
     if(native.active) {
       preferences.nativeProjects=projects.map(({id,name,path})=>({id,name,path}));
-      scheduleNativeSave(preferences);
+      scheduleDesktopSave(preferences,error=>toast(String(error)),immediate);
     } else {
       preferences.custom=projects.filter(item=>item.custom).map(({id,name,path})=>({id,name,path}));
       preferences.repositories=Object.fromEntries(projects.map(project=>[project.id,project.repo]));
@@ -3775,18 +3779,11 @@ function openLogMenu(key) {
   openMenu(key,anchor,logMenuContent(key));
 }
 function applyLogOption(type,key) {
-  const option=state.logOptions;
-  if(type==='graph') {
-    if(key==='date'||key==='topo') option.sort=key;
-    else if(key==='collapse'||key==='expand') {
-      option.fold=key==='collapse';
-      option.expandedRuns.clear();
-    } else option.filters[key]=!option.filters[key];
-  } else {
-    const group=type==='column'?getColumnLayout().visible:option[type];
-    group[key]=!group[key];
-    if(type==='column') saveProjects();
-  }
+  if(type==='column') {
+    const visible=getColumnLayout().visible;
+    visible[key]=!visible[key];
+  } else chooseLogOption(state.logOptions,logPreferences().options,type,key);
+  saveProjects(true);
   closeDialog();
   renderLogContents();
   const menu=$('popover');
@@ -4321,7 +4318,7 @@ function switchProject(id) {
   state.project=id;
   state.age=[id,...state.age.filter(key=>key!==id)];
   if(!state.openProjects.includes(id)) state.openProjects.push(id);
-  Object.assign(state,projectViews.get(id)||newProjectView());
+  Object.assign(state,projectViews.get(id)||newProjectView(id));
   saveProjects();
   renderChrome();renderWorkspace();renderConsole();
   if(project.native) registerNative(project);
@@ -5256,7 +5253,6 @@ window.addEventListener('resize',()=>{
 const nativePageSize = 200;
 const nativeFileLimit = 80;
 const nativeDiffLimit = 32;
-let nativeSaveTimer;
 
 function nativeProject(descriptor) {
   const model = {
@@ -5579,11 +5575,6 @@ function nativeStage(shouldStage,scope,hunkIndex) {
 function nativeStash(operation,entry,name) {
   if(!entry) return;
   return performNative({kind:'stash',operation,index:Number(entry.id.slice(7,-1)),oid:entry.oid,branch:name||undefined},'Stash updated');
-}
-
-function scheduleNativeSave(preferences) {
-  clearTimeout(nativeSaveTimer);
-  nativeSaveTimer=setTimeout(()=>{void native.save(preferences).catch(error=>toast(String(error)));},175);
 }
 
 async function registerNative(project) {

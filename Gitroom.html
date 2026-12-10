@@ -1236,7 +1236,40 @@ const logColumnDefs={
   checks:{label:'Checks',width:'var(--log-check-width,88px)',min:47,max:600},
   root:{label:'Root',width:'var(--log-root-width,110px)',min:46,max:600}
 };
-const defaultColumnVisibility={author:true,date:true,hash:false,checks:false,root:false};
+// Shared Log preferences
+function readLogFlags(defaults, saved) {
+  const flags = { ...defaults };
+  for (const key of Object.keys(flags)) {
+    if (typeof saved?.[key] === 'boolean') flags[key] = saved[key];
+  }
+  return flags;
+}
+
+function readLogOptions(saved) {
+  return {
+    sort: saved?.sort === 'topo' ? 'topo' : 'date',
+    filters: readLogFlags({ firstParent: false, noMerges: false }, saved?.filters),
+    fold: saved?.fold === true,
+    show: readLogFlags({ compact: true, tags: true, longEdges: true, commitTime: false, refsLeft: true }, saved?.show),
+    highlight: readLogFlags({ mine: true, merges: true, current: true, unpicked: false }, saved?.highlight),
+  };
+}
+
+function chooseLogOption(view, saved, type, key) {
+  // A commit jump can relax view filters. Persist the option the user chose.
+  if (type !== 'graph') {
+    view[type][key] = saved[type][key] = !view[type][key];
+  } else if (key === 'date' || key === 'topo') {
+    view.sort = saved.sort = key;
+  } else if (key === 'collapse' || key === 'expand') {
+    view.fold = saved.fold = key === 'collapse';
+    view.expandedRuns.clear();
+  } else {
+    view.filters[key] = saved.filters[key] = !view.filters[key];
+  }
+}
+// End shared Log preferences
+const defaultColumnVisibility={author:true,date:true,hash:true,checks:false,root:false};
 const projectColumnLayouts=new Map();
 function constrainColumnWidth(id,width) {
   const {min,max}=logColumnDefs[id];
@@ -1271,7 +1304,11 @@ const projectViews = new Map();
 const historyKey = 'gitroom-prototype:projects';
 const systemColorScheme = window.matchMedia('(prefers-color-scheme: dark)');
 
-function newProjectView() {
+function newLogViewOptions(project) {
+  return {...readLogOptions(projectLogPreferences.get(project)?.options),expandedRuns:new Set()};
+}
+
+function newProjectView(project) {
   return {
     tab:'log', hash:'', selectedHashes:[], selectionAnchor:'', file:'', changeSide:'working',
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
@@ -1279,11 +1316,7 @@ function newProjectView() {
     diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
     logScroll:{top:0,left:0}, hideLeft:false, hideRight:false, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
-    logOptions:{
-      sort:'date', filters:{firstParent:false,noMerges:false}, fold:false, expandedRuns:new Set(),
-      show:{compact:true,tags:true,longEdges:true,commitTime:false,refsLeft:true},
-      highlight:{mine:true,merges:true,current:true,unpicked:false}
-    }
+    logOptions:newLogViewOptions(project)
   };
 }
 
@@ -1435,7 +1468,7 @@ function branchTreeLayout() {
 
 function logPreferences(project=state.project) {
   if(!projectLogPreferences.has(project)) projectLogPreferences.set(project,{
-    searchHistory:[],groupCommitFiles:true,collapsedDirectories:[]
+    searchHistory:[],groupCommitFiles:true,collapsedDirectories:[],options:readLogOptions()
   });
   return projectLogPreferences.get(project);
 }
@@ -1478,7 +1511,8 @@ function loadProjects() {
       if(logPrefs) {
         const strings=list=>Array.isArray(list)?list.filter(value=>typeof value==='string'):[];
         projectLogPreferences.set(id,{searchHistory:strings(logPrefs.searchHistory).slice(0,8),
-          groupCommitFiles:logPrefs.groupCommitFiles!==false,collapsedDirectories:strings(logPrefs.collapsedDirectories)});
+          groupCommitFiles:logPrefs.groupCommitFiles!==false,collapsedDirectories:strings(logPrefs.collapsedDirectories),
+          options:readLogOptions(logPrefs.options)});
       }
       const branchLayout=saved.branchLayouts?.[id];
       if(branchLayout) projectBranchLayouts.set(id,{groupBranches:branchLayout.groupBranches!==false,
@@ -1498,6 +1532,7 @@ function loadProjects() {
     const open=Array.isArray(saved.open)?saved.open:state.openProjects;
     state.openProjects=[...new Set(open.filter(id=>known.has(id)))];
     if(!state.openProjects.includes(state.project)) state.openProjects.push(state.project);
+    state.logOptions=newLogViewOptions(state.project);
   } catch { /* File URL storage depends on browser settings. */ }
 }
 
@@ -4555,18 +4590,11 @@ function openLogMenu(key) {
   openMenu(key,anchor,logMenuContent(key));
 }
 function applyLogOption(type,key) {
-  const option=state.logOptions;
-  if(type==='graph') {
-    if(key==='date'||key==='topo') option.sort=key;
-    else if(key==='collapse'||key==='expand') {
-      option.fold=key==='collapse';
-      option.expandedRuns.clear();
-    } else option.filters[key]=!option.filters[key];
-  } else {
-    const group=type==='column'?getColumnLayout().visible:option[type];
-    group[key]=!group[key];
-    if(type==='column') saveProjects();
-  }
+  if(type==='column') {
+    const visible=getColumnLayout().visible;
+    visible[key]=!visible[key];
+  } else chooseLogOption(state.logOptions,logPreferences().options,type,key);
+  saveProjects();
   closeDialog();
   renderLogContents();
   const menu=$('popover');
@@ -5055,7 +5083,7 @@ function switchProject(id) {
   state.project=id;
   state.age=[id,...state.age.filter(key=>key!==id)];
   if(!state.openProjects.includes(id)) state.openProjects.push(id);
-  Object.assign(state,projectViews.get(id)||newProjectView());
+  Object.assign(state,projectViews.get(id)||newProjectView(id));
   saveProjects();
   renderChrome();renderWorkspace();renderConsole();
 }

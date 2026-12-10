@@ -9,6 +9,7 @@ for (const [source, start, end] of [
   ['settings-view.js', '// Shared Settings view', '// End shared Settings view'],
   ['directory-tree.js', '// Shared directory tree', '// End shared directory tree'],
   ['commit-graph.js', '// Shared commit graph', '// End shared commit graph'],
+  ['log-preferences.js', '// Shared Log preferences', '// End shared Log preferences'],
   ['recent-projects.css', '/* Shared recent projects styles */', '/* End shared recent projects styles */'],
   ['recent-projects.js', '// Shared recent projects menu', '// End shared recent projects menu'],
 ]) {

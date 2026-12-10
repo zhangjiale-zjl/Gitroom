@@ -75,6 +75,7 @@ Branches 默认按 `/` 逐级聚合，例如 `Local → feat → stream-cache`�
 ### Log 搜索、筛选与选择
 
 - `Graph` 根据已加载提交的父提交关系绘制彩色轨道，分岔和合并处用斜直线连接，图列随轨道数调整宽度。提交时间和拓扑顺序都将子提交排在父提交之前。筛选或折叠后，图继续连接可见的祖先提交。
+- `Hash` 列默认显示。列的显隐、顺序和宽度，以及 `Show`、`Highlight` 和提交图选项均按项目保存，在项目重新打开时恢复。
 - `Text or hash` 匹配提交消息、哈希和引用名。放大镜打开 `Search history`。按 Enter 或停止输入 300 ms 后记录非空搜索词，去重并保留该项目最近八条。选择记录即回填搜索，`Clear search history` 清除记录。
 - 搜索框右侧的 `.*` 启用正则，`Cc` 启用区分大小写。按钮通过 `aria-pressed` 表示状态。非法正则显示错误提示，输入框设置 `aria-invalid="true"`，Log 显示空结果，修正语法后即时恢复。
 - `Branch` 菜单末尾的 `Branch expression…` 接受 `main..feat/stream-cache`、`main..HEAD` 等表达式。Log 显示右端可达、左端不可达的提交，并可组合其他筛选。启用 `First-parent history` 时右端沿第一父链浏览。筛选胶囊显示表达式，`Clear` 清除文本、分支、作者、日期和路径条件。

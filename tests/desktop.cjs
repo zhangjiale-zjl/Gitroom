@@ -1956,6 +1956,8 @@ async function run() {
       await evaluate(`document.querySelector('#operation-form [name=path]').value = ${JSON.stringify(graphRepo)}`);
       await click('#dialog button[type=submit]');
       await waitText('#log-rows', 'Commit graph fixture');
+      await waitText('#log-head .col-hash', 'Hash');
+      await waitText(actionSelector('commit:' + head) + ' [data-log-cell="hash"]', head);
 
       const geometry = () => evaluate(`Array.from(document.querySelectorAll('#log-rows .commit-row'), row => {
         const svg = row.querySelector('svg.graph');
@@ -1984,13 +1986,13 @@ async function run() {
         return { oid: row.dataset.action.slice('commit:'.length), edges,
           width: svg.clientWidth, x: svg.querySelector('circle').cx.baseVal.value };
       })`);
-      const setGraphOption = async (type, option) => {
-        await activate(actionSelector(type === 'show' ? 'log-view' : 'log-graph'));
+      const setLogOption = async (type, option) => {
+        await activate(actionSelector(type === 'graph' ? 'log-graph' : 'log-view'));
         await activate(menuAction(type + ':' + option));
         await menuKey('Escape', 27);
       };
       for (const sort of ['date', 'topo']) {
-        await setGraphOption('graph', sort);
+        await setLogOption('graph', sort);
         const points = await geometry();
         const join = points.find(point => point.oid === root);
         const fork = points.find(point => point.oid === merge);
@@ -2014,19 +2016,19 @@ async function run() {
       }
       const edgeCount = async () => (await geometry()).flatMap(point => point.edges).length;
       const fullEdges = await edgeCount();
-      await setGraphOption('show', 'longEdges');
+      await setLogOption('show', 'longEdges');
       assert.ok(await edgeCount() < fullEdges);
-      await setGraphOption('show', 'longEdges');
-      await setGraphOption('graph', 'noMerges');
+      await setLogOption('show', 'longEdges');
+      await setLogOption('graph', 'noMerges');
       let points = await geometry();
       assert.ok(points.every(point => point.oid !== merge));
       assert.equal(points[0].edges.filter(edge => edge.startsAtDot).length, arms.length);
-      await setGraphOption('graph', 'noMerges');
-      await setGraphOption('graph', 'firstParent');
+      await setLogOption('graph', 'noMerges');
+      await setLogOption('graph', 'firstParent');
       points = await geometry();
       assert.deepEqual(points.map(point => point.oid), [head, merge, arms[0], root]);
       assert.equal(new Set(points.map(point => point.x)).size, 1);
-      await setGraphOption('graph', 'firstParent');
+      await setLogOption('graph', 'firstParent');
       console.log('PASS six parent paths join through straight diagonals and continuous lanes in both Log orders');
 
       const local = actionSelector('branch:local:' + localBranch);
@@ -2060,6 +2062,48 @@ async function run() {
       await activate(menuAction('checkout:main'));
       await until(() => branchName() === 'main', 'top branch menu checks out main');
       console.log('PASS branch double-click leaves HEAD and local refs intact, explicit checkout stays available');
+
+      diagnostics = () => evaluate(`JSON.stringify({tab:document.querySelector('[role=tab][aria-selected=true]')?.dataset.action,
+        columns:[...document.querySelectorAll('[data-log-column]')].map(column=>column.dataset.logColumn),
+        toast:document.querySelector('#toast:not([hidden])')?.textContent})`);
+      const graphProject = await evaluate('document.querySelector(".project-tab.current").dataset.tabId');
+      const savedOptions = () => readPrefs().logPreferences?.[graphProject]?.options;
+      await setLogOption('column', 'hash');
+      await setLogOption('show', 'compact');
+      await setLogOption('show', 'commitTime');
+      await setLogOption('highlight', 'merges');
+      await setLogOption('graph', 'collapse');
+      await setLogOption('graph', 'noMerges');
+      await until(() => savedOptions()?.filters.noMerges, 'Hide merge commits saved');
+      await evaluate('document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"g",ctrlKey:true,bubbles:true}))');
+      await evaluate(`document.querySelector('#operation-form [name=reference]').value = ${JSON.stringify(merge)}`);
+      await activate('#dialog [form="operation-form"]');
+      await waitText('#log-rows .commit-row.selected', 'Merge six branches');
+      await setLogOption('highlight', 'unpicked');
+      await until(() => savedOptions()?.highlight.unpicked, 'Log highlight changes saved');
+      assert.equal(savedOptions().filters.noMerges, true);
+      assert.equal(savedOptions().sort, 'topo');
+      assert.equal(savedOptions().fold, true);
+      assert.equal(readPrefs().columnLayouts[graphProject].visible.hash, false);
+
+      await activate('#project-tabs ' + actionSelector('project:' + current));
+      await activate(actionSelector('tab:log'));
+      await waitText('#log-head .col-hash', 'Hash');
+      await activate('#project-tabs ' + actionSelector('project:' + graphProject));
+      await until(() => readPrefs().project === graphProject, 'current Log project saved');
+      await reload();
+      await waitText('#log-rows', 'Commit graph fixture');
+      assert.ok((await geometry()).every(point => point.oid !== merge));
+      assert.equal(await evaluate('Boolean(document.querySelector("#log-head .col-hash"))'), false);
+      await activate(actionSelector('log-view'));
+      const checked = key => evaluate(`document.querySelector(${JSON.stringify(menuAction(key))}).getAttribute('aria-checked')`);
+      for (const key of ['column:hash', 'show:compact', 'highlight:merges']) assert.equal(await checked(key), 'false');
+      for (const key of ['show:commitTime', 'highlight:unpicked']) assert.equal(await checked(key), 'true');
+      await menuKey('Escape', 27);
+      await activate(actionSelector('log-graph'));
+      for (const key of ['graph:topo', 'graph:noMerges']) assert.equal(await checked(key), 'true');
+      await menuKey('Escape', 27);
+      console.log('PASS Hash defaults to visible and saved Log options restore per project after reload');
     }
     await verifyCommitGraph();
     assert.deepEqual(exceptions, []);

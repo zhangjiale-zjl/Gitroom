@@ -1,4 +1,4 @@
-import type { Project } from './native';
+import { native, type Project } from './native';
 import type { ThemeMode } from './theme';
 
 export type DesktopSession = Record<string, unknown> & {
@@ -11,6 +11,34 @@ export type DesktopSession = Record<string, unknown> & {
 };
 
 const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences', 'changesLayouts'];
+const sessionSaveDelay = 175;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingSave: { preferences: Record<string, unknown>; onError: (cause: unknown) => void } | undefined;
+let saving = Promise.resolve();
+
+export function flushDesktopSession() {
+  clearTimeout(saveTimer);
+  const next = pendingSave;
+  if (next) {
+    pendingSave = undefined;
+    saving = saving.then(() => native.save(next.preferences)).catch(next.onError);
+  }
+  return saving;
+}
+
+export function scheduleDesktopSave(
+  preferences: Record<string, unknown>,
+  onError: (cause: unknown) => void,
+  immediate = false,
+) {
+  pendingSave = { preferences, onError };
+  if (immediate) {
+    void flushDesktopSession();
+    return;
+  }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => void flushDesktopSession(), sessionSaveDelay);
+}
 
 export function restoreDesktopSession(saved: Record<string, unknown> | null): DesktopSession {
   const projects = new Map<string, Project>();

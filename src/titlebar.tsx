@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { native } from './native';
+import { flushDesktopSession } from './desktop-session';
 
 function WindowControls() {
   const [maximized, setMaximized] = useState(false);
@@ -37,7 +38,7 @@ function WindowControls() {
       </svg>
     </button>
     <button type="button" className="window-close-button" title="Close window" aria-label="Close window"
-      onClick={() => void getCurrentWindow().close().catch(console.error)}>
+      onClick={() => void flushDesktopSession().then(() => getCurrentWindow().close()).catch(console.error)}>
       <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9" /></svg>
     </button>
   </div>;
