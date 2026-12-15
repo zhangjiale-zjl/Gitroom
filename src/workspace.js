@@ -247,6 +247,7 @@ const branchName = () => {
 const tracking = () => (!detached()&&repo().tracking[repo().branch]) || {ahead:0,behind:0};
 const commit = () => {
   const rows=rowsFor(p());
+  if(p().native) return rows[repo().indices.get(state.hash)??headIndex()];
   return rows.find(row=>row.hash===state.hash) || rows[headIndex()];
 };
 const headIndex = () => p().native?repo().head:repo().detached ?? repo().heads[repo().branch];
@@ -479,11 +480,12 @@ function customProject(id,name,path) {
 }
 
 function stagedFiles() {
+  if(p().native) return repo().entries.filter(entry=>entry.side==='index');
   return repo().changes.filter(change=>change.hunks.some(hunk=>hunk.staged));
 }
 
 function changeEntries() {
-  if(p().native) return ['index','working'].flatMap(side=>repo().changes.flatMap(change=>change.parts.filter(part=>part.side===side)));
+  if(p().native) return repo().entries;
   return [true,false].flatMap(staged=>repo().changes.filter(change=>change.hunks.some(hunk=>hunk.staged===staged))
     .map(change=>({...change,side:staged?'index':'working',hunks:change.hunks.map((hunk,index)=>({...hunk,index})).filter(hunk=>hunk.staged===staged)})));
 }
@@ -492,11 +494,14 @@ function diffEntries() {
   if(state.tab==='changes') {
     const entries=changeEntries();
     if(!changesLayout().groupFiles) return entries;
+    if(p().native && repo().groupedEntries) return repo().groupedEntries;
     const flatten=node=>orderedDirectories(node).flatMap(([,folder])=>flatten(folder)).concat(node.items.map(({item})=>item));
-    return ['index','working'].flatMap(side=>flatten(directoryTree(entries.filter(entry=>entry.side===side),entry=>entry.item[1])));
+    const ordered=['index','working'].flatMap(side=>flatten(directoryTree(entries.filter(entry=>entry.side===side),entry=>entry.item[1])));
+    if(p().native) repo().groupedEntries=ordered;
+    return ordered;
   }
   if(state.tab==='stash') return storageEntry()?.files||[];
-  if(state.tab!=='log'||!visibleRows().length) return [];
+  if(state.tab!=='log'||!hasLogResults()) return [];
   return selectedCommitEntries(selectedCommits());
 }
 
@@ -511,6 +516,10 @@ function commitEntries(row) {
 }
 
 function selectedCommits() {
+  if(p().native&&state.selectedHashes.length===1) {
+    const row=repo().rows[repo().indices.get(state.selectedHashes[0])];
+    return row?[row]:[];
+  }
   const hashes=new Set(state.selectedHashes);
   return topologicalOrder(rowsFor(p())).filter(row=>hashes.has(row.hash)).reverse();
 }
@@ -617,7 +626,7 @@ function treeRow(value,label,glyph,depth,current=false) {
   const countLabel=[behind&&`Incoming: ${behind}`,ahead&&`Outgoing: ${ahead}`].filter(Boolean).join(' · ');
   const row=`<button type="button" aria-label="${esc(full)}"${countLabel?` aria-description="${countLabel}"`:''}
     title="${esc(full)}" data-action="branch:${esc(value)}"
-    ${branch?'data-branch-ref':''} class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
+    ${branch?'data-branch-ref':''} aria-pressed="false" class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
     ${icon(glyph,'sm')}<code class="ellipsis">${esc(label)}</code>${countLabel?`<span class="branch-counts" title="${countLabel}" aria-label="${countLabel}">${behind?`<span>↙${behind}</span>`:''}${ahead?`<span>↗${ahead}</span>`:''}</span>`:''}
     ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}</span>`:''}</button>`;
   if(!branch) return row;
@@ -628,6 +637,7 @@ function treeRow(value,label,glyph,depth,current=false) {
 
 function treeGroup(action,label,glyph,content,depth,query,title=label) {
   const expanded=Boolean(query)||!branchTreeLayout().collapsed.has(action);
+  if(typeof content==='function') content=expanded?content():'';
   return `<button type="button" class="${depth===undefined?'tree-label':'tree-row tree-node tree-group'}" style="--depth:${depth??0}"
     data-action="${esc(action)}" title="${esc(title)}" aria-expanded="${expanded}">
     ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(label)}</span></button>
@@ -648,29 +658,33 @@ function renderRefNodes(names,kind,source,depth,query,matches) {
   const leaf=({ref},label,level)=>treeRow(ref,label,kind==='tag'?'tag':'branch',level,isCurrentBranchRef(ref));
   if(!groupBranches) return refs.map(item=>leaf(item,item.name,depth)).join('');
   return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children)=>
-    treeGroup(branchDirectory(kind,source,path),label,'folder',children(),level,query,path),leaf,depth);
+    treeGroup(branchDirectory(kind,source,path),label,'folder',children,level,query,path),leaf,depth);
 }
 
 function renderTree() {
   const query=state.refQuery.trim().toLowerCase(), data=repo();
   const {showOnlyFavorites}=branchTreeLayout();
   const match=name=>name.toLowerCase().includes(query);
-  const local=renderRefNodes(Object.keys(data.heads),'local','',1,query,match);
-  const remote=[...data.remotes].sort((a,b)=>compareBranchNames(a.name,b.name)).map(({name,url,branches})=>{
-    const content=renderRefNodes(Object.keys(branches),'remote',name,2,query,match);
-    if((query||showOnlyFavorites)&&!content) return '';
-    return treeGroup('remote-source:'+name,name,'cloud',content,1,query,url);
-  }).join('');
-  const tags=renderRefNodes(Object.keys(data.tags),'tag','',1,query,match);
-  const section=(name,glyph,content)=>(query||showOnlyFavorites)&&!content?'':treeGroup('section:'+name,name,glyph,content,undefined,query);
+  const group=(action,label,glyph,render,depth,title)=>{
+    if(!query&&!showOnlyFavorites) return treeGroup(action,label,glyph,render,depth,query,title);
+    const content=render();
+    return content?treeGroup(action,label,glyph,content,depth,query,title):'';
+  };
+  const local=()=>renderRefNodes(Object.keys(data.heads),'local','',1,query,match);
+  const remote=()=>[...data.remotes].sort((a,b)=>compareBranchNames(a.name,b.name)).map(({name,url,branches})=>
+    group('remote-source:'+name,name,'cloud',()=>renderRefNodes(Object.keys(branches),'remote',name,2,query,match),1,url)).join('');
+  const tags=()=>renderRefNodes(Object.keys(data.tags),'tag','',1,query,match);
+  const section=(name,glyph,render)=>group('section:'+name,name,glyph,render);
   const shortcuts=query?'':treeRow('all','All branches','layers')+treeRow('head','HEAD (Current Branch)','target');
   const content=section('Local','branch',local)+section('Remotes','cloud',remote)+(showOnlyFavorites?'':section('Tags','tag',tags));
   const tree=$('tree-items');
   tree.innerHTML=shortcuts+(content||`<div class="tree-empty">${query?'No matching branches':'No favorite branches'}</div>`);
-  const visible=new Set(visibleBranchRefs());
-  state.selectedBranchRefs=state.selectedBranchRefs.filter(ref=>visible.has(ref));
-  if(!visible.has(state.branchSelectionAnchor)) state.branchSelectionAnchor=state.selectedBranchRefs.at(-1)||'';
-  if(!tree.querySelector(`[data-action="${CSS.escape(state.selectedBranchNode)}"]`)) {
+  tree.branchRows=new Map(Array.from(tree.querySelectorAll('.tree-row,.tree-label'),row=>[row.dataset.action,row]));
+  tree.groups=branchGroupActions();
+  const visible=ref=>tree.branchRows.has('branch:'+ref);
+  state.selectedBranchRefs=state.selectedBranchRefs.filter(visible);
+  if(!visible(state.branchSelectionAnchor)) state.branchSelectionAnchor=state.selectedBranchRefs.at(-1)||'';
+  if(!tree.branchRows.has(state.selectedBranchNode)) {
     state.selectedBranchNode='branch:'+(state.selectedBranchRefs.at(-1)||'all');
   }
   updateBranchSelection();
@@ -728,12 +742,19 @@ function selectedBranchRef() {
 
 function updateBranchSelection() {
   const selectedRefs=new Set(state.selectedBranchRefs);
-  for(const row of $('tree-items').querySelectorAll('.tree-row,.tree-label')) {
-    const selected=selectedRefs.size?row.hasAttribute('data-branch-ref')&&selectedRefs.has(row.dataset.action.slice(7)):
-      row.dataset.action===state.selectedBranchNode;
-    row.classList.toggle('selected',selected);
-    if(row.classList.contains('tree-group')||row.classList.contains('tree-label')) continue;
-    row.setAttribute('aria-pressed',selected);
+  const tree=$('tree-items');
+  const actions=selectedRefs.size?[...selectedRefs].map(ref=>'branch:'+ref):[state.selectedBranchNode];
+  const selected=new Set(actions);
+  for(const row of tree.querySelectorAll('.selected')) {
+    if(selected.has(row.dataset.action)) continue;
+    row.classList.remove('selected');
+    if(row.hasAttribute('aria-pressed')) row.setAttribute('aria-pressed',false);
+  }
+  for(const action of actions) {
+    const row=tree.branchRows.get(action);
+    if(!row) continue;
+    row.classList.add('selected');
+    if(!row.hasAttribute('aria-expanded')) row.setAttribute('aria-pressed',true);
   }
   const ref=selectedBranchRef(), target=ref||'head';
   const layout=branchTreeLayout();
@@ -758,7 +779,7 @@ function updateBranchSelection() {
   $('branch-favorites').setAttribute('aria-pressed',layout.showOnlyFavorites);
   $('branch-group').setAttribute('aria-pressed',layout.groupBranches);
   updateDirectoryButtons(document.querySelector('.branch-rail .directory-buttons'),
-    state.refQuery.trim()?{}:directoryAvailability(branchGroupActions(),layout.collapsed));
+    state.refQuery.trim()?{}:directoryAvailability(tree.groups,layout.collapsed));
 }
 
 function filterLabel(key,value) {
@@ -866,13 +887,19 @@ function logAncestry(rows) {
 function dateOrder(a,b) {
   return (b.stamp||0)-(a.stamp||0)||b.day-a.day||b.committedAt.localeCompare(a.committedAt)||a.index-b.index;
 }
-function topologicalOrder(rows) {
-  return orderCommitRows(rows,dateOrder,true);
+const logOrders=new WeakMap();
+function orderedLogRows(rows,group=state.logOptions.sort==='topo') {
+  if(!p().native) return orderCommitRows(rows,dateOrder,group);
+  if(!logOrders.has(rows)) logOrders.set(rows,{});
+  const orders=logOrders.get(rows);
+  return orders[group]??=orderCommitRows(rows,dateOrder,group);
 }
-const orderedLogRows=rows=>orderCommitRows(rows,dateOrder,state.logOptions.sort==='topo');
+const topologicalOrder=rows=>orderedLogRows(rows,true);
+const hasLogResults=()=>p().native?Boolean($('log-table')?.nativeRows):visibleRows().length>0;
 
 function visibleRows(rows=rowsFor(p()), ordered=orderedLogRows(rows)) {
   const {firstParent,noMerges}=state.logOptions.filters;
+  if(p().native&&!firstParent&&!noMerges&&!activeFilters()) return ordered;
   const head=refIndex(state.branch);
   const ranged=state.branch.startsWith('range:');
   const range=ranged?resolveBranchRange(state.branch.slice(6),rows):null;
@@ -881,7 +908,7 @@ function visibleRows(rows=rowsFor(p()), ordered=orderedLogRows(rows)) {
     head!==undefined||firstParent?ancestry(rows,head??headIndex(),firstParent):logAncestry(rows);
   const search=logSearchMatcher();
   return ordered.filter(row=>reachable.has(row.index)&&!exclude.has(row.index)&&(!noMerges||!isLogMerge(row))
-    &&[row.message,row.hash,...(row.body?[commitMessage(row)]:[]),...row.refs.map(ref=>ref[1])].some(search.test)
+    &&(!state.q||[row.message,row.hash,...(row.body?[commitMessage(row)]:[]),...row.refs.map(ref=>ref[1])].some(search.test))
     &&(!state.author||row.author===state.author)&&(!state.date||state.date===rowDate(row))
     &&(!state.path||p().native?.paths.get(state.path)?.hits.has(row.oid)||row.files.some(([,path])=>path===state.path||path.startsWith(state.path+'/'))));
 }
@@ -1409,7 +1436,7 @@ function renderInspector() {
   const model=p().native;
   if(model) ensureNativeFiles(selection.map(row=>row.oid));
   const title=`<div class="pane-title">${icon('commit','sm')}<strong id="commit-details-title">Commit details</strong></div>`;
-  if(!selection.length||!visibleRows().length) {inspector.innerHTML=title+empty('commit','Select a commit');return;}
+  if(!selection.length||!hasLogResults()) {inspector.innerHTML=title+empty('commit','Select a commit');return;}
   const row=commit(), parent=rowsFor(p())[row.parents[0]];
   const loading=model&&selection.some(row=>!model.files.has(row.oid));
   const files=loading?[]:selectedCommitEntries(selection), selected=selectedEntry(files)?.item[1];
@@ -1475,7 +1502,7 @@ function pairDiff(lines) {
       suffix.push([removed.pop(),added.pop()]);
     }
     for(let i=0;i<Math.max(removed.length,added.length);i++) pairs.push([removed[i],added[i]]);
-    pairs.push(...suffix.reverse());
+    while(suffix.length) pairs.push(suffix.pop());
     removed=[];added=[];
   };
   for(const line of lines) {
@@ -1677,20 +1704,29 @@ function renderDiff(offsets=[]) {
   const digits=String(maxLine).length;
   const virtual=Boolean(p().native&&lineCount>500);
   const rowHeight=21;
-  const pairs=hunks.map(hunk=>pairDiff(hunk.lines).map(([left,right])=>({
-    left,right,words:left&&right&&left!==right?wordRanges(left[3],right[3]):[]
-  })));
-  const inlineWords=mode==='unified'?pairs.map(paired=>{
-    const words=new Map();
-    for(const pair of paired) {
-      if(pair.words.length) {words.set(pair.left,pair.words[0]);words.set(pair.right,pair.words[1]);}
+  const pairs=hunks.map(hunk=>pairDiff(hunk.lines));
+  const unifiedPairs=new Map();
+  if(mode==='unified') for(const block of pairs) for(const pair of block) {
+    const [left,right]=pair;
+    if(left&&right&&left!==right) {
+      unifiedPairs.set(left,pair);
+      unifiedPairs.set(right,pair);
     }
-    return words;
-  }):[];
+  }
+  // Compare words only on lines drawn by the virtual viewport.
+  const words=new WeakMap();
+  const lineWords=(pair,line)=>{
+    if(!pair||!pair[0]||!pair[1]||pair[0]===pair[1]) return;
+    if(!words.has(pair)) words.set(pair,wordRanges(pair[0][3],pair[1][3]));
+    return words.get(pair)[line===pair[0]?0:1];
+  };
   const rowCount=(index,side)=>side==='unified'?hunks[index].lines.length:pairs[index].length;
   const renderLines=(index,side,start,end)=>side==='unified'?
-    hunks[index].lines.slice(start,end).map(line=>codeRow(line,'unified',inlineWords[index].get(line))).join(''):
-    pairs[index].slice(start,end).map(pair=>codeRow(pair[side],side,pair.words[side==='left'?0:1])).join('');
+    hunks[index].lines.slice(start,end).map(line=>codeRow(line,'unified',lineWords(unifiedPairs.get(line),line))).join(''):
+    pairs[index].slice(start,end).map(pair=>{
+      const line=pair[side==='left'?0:1];
+      return codeRow(line,side,lineWords(pair,line));
+    }).join('');
   const updateCodeWindow=(pane,side)=>{
     const bounds=pane.getBoundingClientRect();
     for(const viewport of pane.querySelectorAll('.diff-virtual-lines')) {
@@ -2407,17 +2443,28 @@ function renameBranch(old,name) {
   publish('git branch -m '+gitPath(old)+' '+gitPath(name),`Renamed '${old}' to '${name}'`,`Renamed ${name}`);
 }
 
-function correspondingLocalBranches(remote) {
+function localBranchLookup() {
   const branches=p().native?.snapshot.branches??Object.keys(repo().heads).map(name=>{
     const tracking=repo().tracking[name];
     return {name,remote:tracking?.remote,upstream:tracking?.branch};
   });
   const worktrees=new Map(allWorktrees().map(tree=>[tree.branch,tree]));
-  return branches.filter(branch=>
-    (branch.remote===remote.source.name&&branch.upstream===remote.name)||
-    (!branch.remote&&!branch.upstream&&branch.name===remote.name))
-    .map(({name})=>({name,worktree:worktrees.get(name)}))
-    .sort((a,b)=>compareBranchNames(a.name,b.name));
+  const tracked=new Map(), standalone=new Map();
+  for(const {name,remote,upstream} of branches) {
+    const entry={name,worktree:worktrees.get(name)};
+    if(!remote&&!upstream) standalone.set(name,entry);
+    if(!remote||!upstream) continue;
+    const ref=remoteRef(remote,upstream);
+    if(!tracked.has(ref)) tracked.set(ref,[]);
+    tracked.get(ref).push(entry);
+  }
+  return ref=>{
+    const remote=remoteBranch(ref);
+    if(!remote) return [];
+    const matching=[...(tracked.get(ref)??[])];
+    if(standalone.has(remote.name)) matching.push(standalone.get(remote.name));
+    return matching.sort((a,b)=>compareBranchNames(a.name,b.name));
+  };
 }
 
 function canDeleteBranch(ref) {
@@ -2433,14 +2480,15 @@ const branchTip=ref=>{
 let branchDeletion;
 function openBranchDelete(refs) {
   const selected=[...new Set(refs)], targets=selected.filter(canDeleteBranch);
+  const targetSet=new Set(targets);
   if(!targets.length) return;
   const multiple=selected.length>1, label=ref=>filterLabel('branch',ref);
   const list=multiple?`<ul class="branch-delete-list">${selected.map(ref=>
-    `<li><code>${esc(label(ref))}</code>${targets.includes(ref)?'':' <small>Checked out · kept</small>'}</li>`).join('')}</ul>`:'';
-  const choices=targets.map(ref=>{
-    const remote=remoteBranch(ref);
-    if(!remote) return '';
-    const candidates=correspondingLocalBranches(remote).filter(({name})=>!targets.includes('local:'+name));
+    `<li><code>${esc(label(ref))}</code>${targetSet.has(ref)?'':' <small>Checked out · kept</small>'}</li>`).join('')}</ul>`:'';
+  const remoteTargets=targets.filter(ref=>ref.startsWith('remote:'));
+  const candidatesFor=remoteTargets.length&&localBranchLookup();
+  const choices=remoteTargets.map(ref=>{
+    const candidates=candidatesFor(ref).filter(({name})=>!targetSet.has('local:'+name));
     const caption='Also delete local '+(candidates.length===1?'branch':'branches')+(multiple?' for '+label(ref):'');
     if(!candidates.length) return multiple?'':'<p>No corresponding local branch.</p>';
     return `<fieldset class="branch-choices"><legend>${esc(caption)}</legend>
@@ -2460,20 +2508,29 @@ function openBranchDelete(refs) {
 function submitBranchDelete(form,error) {
   const plan=branchDeletion;
   const selected=[...form.querySelectorAll('input[name=localBranch]:checked:not(:disabled)')];
-  if(plan?.project!==p()||plan.targets.some(({ref,tip})=>!canDeleteBranch(ref)||branchTip(ref)!==tip)||
-    selected.some(input=>{
-      if(!plan.targets.some(({ref})=>ref===input.dataset.ref)) return true;
-      const remote=remoteBranch(input.dataset.ref);
-      return !remote||!correspondingLocalBranches(remote).some(branch=>branch.name===input.value&&!branch.worktree);
-    })) {
+  if(plan?.project!==p()||plan.targets.some(({ref,tip})=>!canDeleteBranch(ref)||branchTip(ref)!==tip)) {
     error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
   }
-  const seen=new Set();
+  const seen=new Set(), byRef=new Map();
+  for(const input of selected) {
+    if(seen.has(input.value)) continue;
+    seen.add(input.value);
+    if(!byRef.has(input.dataset.ref)) byRef.set(input.dataset.ref,[]);
+    byRef.get(input.dataset.ref).push(input.value);
+  }
+  if(byRef.size) {
+    const targets=new Set(plan.targets.map(item=>item.ref));
+    const candidatesFor=localBranchLookup();
+    for(const [ref,names] of byRef) {
+      const allowed=new Set(candidatesFor(ref).filter(item=>!item.worktree).map(item=>item.name));
+      if(!targets.has(ref)||names.some(name=>!allowed.has(name))) {
+        error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
+      }
+    }
+  }
   const force=Boolean(form.querySelector('[name=forceLocal]:checked'));
   const batch=plan.targets.map(({ref,tip})=>{
-    const locals=selected.filter(input=>input.dataset.ref===ref&&!seen.has(input.value)).map(input=>{
-      seen.add(input.value);return input.value;
-    });
+    const locals=byRef.get(ref)??[];
     return {ref,locals,forceTip:force&&ref.startsWith('local:')?tip:undefined};
   });
   branchDeletion=null;
@@ -2498,8 +2555,10 @@ function deleteBranches(batch) {
     batch[0].locals.length?`Deleted ${label} and local: ${batch[0].locals.join(', ')}`:`Deleted ${label}`;
   void performNative(action,message).then(()=>{
     if(p()!==project) return;
+    const filter=state.branch;
     for(const ref of refs) if(!branchTip(ref)) replaceBranchReference(ref);
-    saveProjects();renderWorkspace();
+    saveProjects();
+    if(state.branch!==filter&&state.tab==='log') renderWorkspace();
   });
 }
 
@@ -3441,7 +3500,7 @@ function revertSelectedFile(entry) {
 
 function revisionFiles(row) {
   const rows=rowsFor(p()), history=ancestry(rows,row.index), files=new Map();
-  for(const revision of topologicalOrder(rows).reverse()) if(history.has(revision.index)) {
+  for(const revision of topologicalOrder(rows).slice().reverse()) if(history.has(revision.index)) {
     for(const {item:[status,path],hunks} of commitEntries(revision)) {
       if(status==='D') {files.delete(path);continue;}
       const preview=files.get(path)||new Map();
@@ -4455,7 +4514,7 @@ function selectFile(side,path,scroll=false) {
     }
   }
   const action='file:'+(entry?.side||'commit')+':'+path;
-  for(const row of $('workspace').querySelectorAll('.file-row')) {
+  for(const row of $('workspace').querySelectorAll(`.file-row.selected,.file-row[data-action="${CSS.escape(action)}"]`)) {
     const selected=row.dataset.action===action;
     row.classList.toggle('selected',selected);
     row.setAttribute('aria-pressed',selected);
@@ -5374,9 +5433,10 @@ async function openNative(path) {
   }
 }
 
-function refreshNative(project) {
+function refreshNative(project, branchesFirst=false) {
   const model=project.native;
   model.sequence++;
+  model.branchesFirst=branchesFirst;
   // Command completion and filesystem notifications wait for the same up-to-date view.
   return model.refreshing??=refreshLatest();
 
@@ -5385,7 +5445,14 @@ function refreshNative(project) {
       let request;
       do {
         request=model.sequence;
-        await refreshNativeSnapshot(project,request);
+        const branches=model.branchesFirst;
+        model.branchesFirst=false;
+        model.invalidated=null;
+        await refreshNativeSnapshot(project,request,branches);
+        if (request===model.sequence && model.invalidated?.version>model.snapshot.version) {
+          model.branchesFirst=model.invalidated.worktreeVersion<=model.snapshot.version;
+          model.sequence++;
+        }
       } while(request!==model.sequence);
     } finally {
       model.refreshing=null;
@@ -5393,25 +5460,44 @@ function refreshNative(project) {
   }
 }
 
-async function refreshNativeSnapshot(project,request) {
+const nativePageLimit = 300;
+
+function revisedLog(project,snapshot) {
+  const model=project.native;
+  if(snapshot.logKey===model.snapshot.logKey) return;
+  const limit=Math.min(Math.max(model.nextOffset,nativePageSize),nativePageLimit);
+  return native.log(project.id,snapshot.version,0,limit);
+}
+
+async function refreshNativeSnapshot(project,request,branchesFirst) {
   const model=project.native;
   try {
+    let branchVersion;
     if(!model.snapshot.version) {
       const [snapshot,page]=await native.initialLog(project.id,nativePageSize);
       showNativeSnapshot(project,snapshot,page);
       if(request!==model.sequence) return;
+    } else if (branchesFirst) {
+      const previous=model.snapshot;
+      const [refs,reuseLocal]=await native.branches(project.id,previous.version);
+      if(request!==model.sequence) return;
+      const page=await revisedLog(project,refs);
+      if(request!==model.sequence) return;
+      // Make the actual HEAD and refs visible without waiting for working-tree diff statistics.
+      const reuse=reuseLocal && model.statusReady && refs.head===previous.head && refs.branch===previous.branch;
+      model.statusReady=reuse;
+      branchVersion=refs.version;
+      showNativeSnapshot(project,{...refs,changes:reuse?previous.changes:[],
+        stash:previous.stash,worktrees:previous.worktrees},page);
+      if (reuse) return;
     }
     const [snapshot,extra]=await Promise.all([native.status(project.id),workspaceTool(project.id,{op:'overview'})]);
     if(request!==model.sequence) return;
-    let page;
-    if(nativeLogRefs(snapshot)!==nativeLogRefs(model.snapshot)) {
-      const limit=Math.min(Math.max(model.nextOffset,nativePageSize),300);
-      page=await native.log(project.id,snapshot.version,0,limit);
-      if(request!==model.sequence) return;
-    }
+    const page=await revisedLog(project,snapshot);
+    if(request!==model.sequence) return;
     model.advanced=extra;
     model.statusReady=true;
-    showNativeSnapshot(project,snapshot,page);
+    showNativeSnapshot(project,snapshot,page,branchVersion===snapshot.version&&!page);
   } catch(error) {
     if(request===model.sequence&&project.id===state.project&&!model.running) {
       const message=String(error);
@@ -5423,14 +5509,13 @@ async function refreshNativeSnapshot(project,request) {
   }
 }
 
-function nativeLogRefs(snapshot) {
-  const branches=snapshot.branches.map(({name,oid})=>[name,oid]);
-  const remotes=snapshot.remotes.map(({name,branches})=>[name,branches]);
-  return JSON.stringify([snapshot.head,branches,remotes,snapshot.tags]);
-}
-
-function showNativeSnapshot(project,snapshot,page) {
+function showNativeSnapshot(project,snapshot,page,logCurrent=false) {
   const model=project.native;
+  const keepStash=state.project===project.id&&state.tab==='stash'&&state.storage==='stash'&&
+    model.statusReady&&$('saved-files')&&!model.pending.size&&
+    model.files.has(revisionFilesKey(storageEntry()?.oid,true))&&
+    model.snapshot.stash.length===snapshot.stash.length&&snapshot.stash.every((entry,i)=>
+      entry.oid===model.snapshot.stash[i].oid&&entry.name===model.snapshot.stash[i].name);
   if(snapshot.version!==model.snapshot.version) {
     for(const key of model.diffs.keys()) if(!key.startsWith('["revision",')&&!key.startsWith('["stash",')) model.diffs.delete(key);
   }
@@ -5445,8 +5530,28 @@ function showNativeSnapshot(project,snapshot,page) {
   if(state.project===project.id) {
     rememberLogScroll();
     renderChrome();
-    renderWorkspace();
+    if(keepStash) return;
+    if(state.tab!=='log'||page||!$('log-table')) renderWorkspace();
+    else if(!logCurrent) refreshLogRefs();
   } else renderChrome();
+}
+
+function refreshLogRefs() {
+  const selected=state.selectedHashes;
+  const scroll=$('tree-items').closest('.side-body');
+  const top=scroll.scrollTop;
+  renderTree();
+  scroll.scrollTop=top;
+  renderRows();
+  // A ref move can change the visible selection, but a retained commit's files and diff are immutable.
+  if(selected!==state.selectedHashes || !$('log-table').nativeRows ||
+      $('commit-files')?.getAttribute('aria-busy')!=='false'||p().native.pending.size) {
+    renderInspector();
+    renderDiff();
+    return;
+  }
+  const labels=$('inspector-content').querySelector('.detail-ref');
+  if(labels) labels.innerHTML=commit()?.refs.map(renderRef).join('')||'';
 }
 
 function reportNativeLoadError(project,message) {
@@ -5476,13 +5581,16 @@ async function loadNativePage() {
   } finally {model.fetching=false;}
 }
 
-function setLimited(map,key,value,limit,keep) {
+function setLimited(map,key,value,limit,keep,removed) {
   map.delete(key);
   map.set(key,value);
   const capacity=Math.max(limit,keep?.size||0);
   if(map.size<=capacity) return;
   for(const candidate of map.keys()) {
-    if(!keep?.has(candidate)) map.delete(candidate);
+    if(!keep?.has(candidate)) {
+      map.delete(candidate);
+      removed?.(candidate);
+    }
     if(map.size<=capacity) break;
   }
 }
@@ -5499,7 +5607,7 @@ async function ensureNativePath(path) {
   try {
     for(let offset=0;offset<remaining.length;offset+=200) {
       const batch=remaining.slice(offset,offset+200);
-      const matches=await native.pathHistory(project.id,model.snapshot.version,path,batch);
+      const matches=await native.pathHistory(project.id,path,batch);
       for(const oid of batch) record.checked.add(oid);
       for(const oid of matches) record.hits.add(oid);
       if(p()!==project||state.path!==path) break;
@@ -5513,18 +5621,17 @@ function ensureNativeFiles(revisions, stash = false) {
   const project=p(), model=project.native;
   if(!model||!model.snapshot.version) return;
   model.visibleFileRevisions=new Set(revisions.map(revision=>revisionFilesKey(revision,stash)));
-  const version=model.snapshot.version;
   for(const revision of revisions) {
-    const key=revisionFilesKey(revision,stash), pendingKey='files:'+version+':'+key;
+    const key=revisionFilesKey(revision,stash), pendingKey='files:'+key;
     if(model.files.has(key)||model.pending.has(pendingKey)) continue;
-    const pending=native.files(project.id,version,revision,stash).then(files=>{
+    const pending=native.files(project.id,revision,stash).then(files=>{
       setLimited(model.files,key,files,nativeFileLimit,model.visibleFileRevisions);
-      rebuildNative(project);
-      if(p()!==project) return;
+      if(p()!==project||!model.visibleFileRevisions.has(key)) return;
+      if([...model.visibleFileRevisions].some(id=>!model.files.has(id))) return;
       if(state.tab==='log') {renderInspector();renderDiff();}
       if(state.tab==='stash') renderStorage();
     }).catch(error=>{
-      if(p()===project&&version===model.snapshot.version&&!String(error).includes('repository changed')) toast(String(error));
+      if(p()===project&&model.visibleFileRevisions.has(key)) toast(String(error));
     }).finally(()=>model.pending.delete(pendingKey));
     model.pending.set(pendingKey,pending);
   }
@@ -5542,21 +5649,23 @@ function prepareNativeDiff(entry) {
     const key=diffKey(side,revision,path);
     if(model.diffs.has(key)) continue;
     ready=false;
-    if(model.pending.has(key)) continue;
     const version=model.snapshot.version;
+    const pendingKey=entry.side?version+':'+key:key;
+    if(model.pending.has(pendingKey)) continue;
     const pending=native.diff(project.id,version,side,revision,path).then(patch=>{
       if(version!==model.snapshot.version&&entry.side) return;
-      setLimited(model.diffs,key,patch,Math.max(nativeDiffLimit,revisions.length));
-      rebuildNative(project);
+      setLimited(model.diffs,key,patch,Math.max(nativeDiffLimit,revisions.length),null,project.repo.updateDiff);
+      project.repo.updateDiff(key);
       if(p()===project) renderDiff();
     }).catch(error=>{
       if(p()!==project||version!==model.snapshot.version) return;
       if(String(error).includes('repository changed')) return;
-      setLimited(model.diffs,key,null,nativeDiffLimit);
+      setLimited(model.diffs,key,null,nativeDiffLimit,null,project.repo.updateDiff);
+      project.repo.updateDiff(key);
       toast(String(error));
       renderDiff();
-    }).finally(()=>model.pending.delete(key));
-    model.pending.set(key,pending);
+    }).finally(()=>model.pending.delete(pendingKey));
+    model.pending.set(pendingKey,pending);
   }
   return ready;
 }
@@ -5572,15 +5681,29 @@ function nativeSessionFor(project) {
 }
 
 const syncLabels = {fetch:'Fetch', pull:'Pull', push:'Push'};
+const branchLabels = {
+  checkout:'Switch branch', checkoutRevision:'Check out revision', trackBranch:'Track branch',
+  newBranch:'Create branch', renameBranch:'Rename branch', deleteBranch:'Delete branch',
+};
+
+function branchTask(action) {
+  if (action.kind==='branchBatch') {
+    if (!action.actions.every(item=>item.kind==='deleteBranch')) return;
+    return {label:'Delete branches', detail:action.actions.length+' branches'};
+  }
+  const label=branchLabels[action.kind];
+  if(label) return {label, detail:[action.remote,action.branch||action.oid].filter(Boolean).join('/')};
+}
 
 async function performNative(action, message='', onSuccess) {
   const project=p(), model=project.native;
   if(model.running) {toast('Git is already running in this project');return false;}
   model.running=true;
   const session=nativeSessionFor(project);
-  const syncLabel = syncLabels[action.kind];
-  const task = syncLabel && notifications.start(syncLabel, project.name,
-    [action.remote, action.target || action.branch].filter(Boolean).join('/') || project.path);
+  const branch = branchTask(action);
+  const label = branch?.label || syncLabels[action.kind];
+  const detail = branch?.detail || [action.remote, action.target || action.branch].filter(Boolean).join('/') || project.path;
+  const task = label && notifications.start(label, project.name, detail);
   const addResult=(command,result='',exit=0)=>{
     const item={command,result,exit};
     if(session) {
@@ -5606,8 +5729,7 @@ async function performNative(action, message='', onSuccess) {
       update();
     });
     succeeded=code===0;
-    if (succeeded) task?.complete();
-    else task?.fail('Git exited with code ' + code + '. See Console for details.');
+    if (!succeeded) task?.fail(item?.result.trim().split('\n')[0] || 'Git exited with code ' + code + '. See Console for details.');
     if(succeeded) {
       onSuccess?.(project);
       if(message&&p()===project) toast(message);
@@ -5624,7 +5746,8 @@ async function performNative(action, message='', onSuccess) {
     update();
   } finally {
     model.running=false;
-    if(action.kind!=='console') await refreshNative(project);
+    if(action.kind!=='console') await refreshNative(project,Boolean(branch));
+    if(succeeded) task?.complete();
   }
   return succeeded;
 }
@@ -5717,11 +5840,14 @@ export async function initializeWorkspace(preferences) {
   renderChrome();
   renderWorkspace();
   if(native.active) {
-    native.listen((id,version,configChanged)=>{
+    native.listen((id,version,worktreeVersion,configChanged)=>{
       const project=p();
       if(project?.id!==id) return;
       if(configChanged) void refreshGitAuthor(project);
-      if(!project.native.running&&!project.native.removals&&version>project.native.snapshot.version) void refreshNative(project);
+      const model=project.native;
+      if(version<=model.snapshot.version) return;
+      if(model.refreshing) model.invalidated={version,worktreeVersion};
+      else if(!model.running&&!model.removals) void refreshNative(project,worktreeVersion<=model.snapshot.version);
     },toast);
     window.addEventListener('focus',()=>{
       const project=p();

@@ -28,8 +28,10 @@ pub struct Workspace {
     pub gitdir: PathBuf,
     pub common: PathBuf,
     reader: Mutex<Reader>,
+    history: Mutex<Option<Reader>>,
     shared: Arc<Mutex<()>>,
     version: AtomicU64,
+    worktree_version: AtomicU64,
 }
 
 impl Workspace {
@@ -38,7 +40,27 @@ impl Workspace {
     }
 
     pub fn invalidate(&self) -> u64 {
+        let version = self.invalidate_refs();
+        self.worktree_version.fetch_max(version, Ordering::AcqRel);
+        version
+    }
+
+    pub fn invalidate_refs(&self) -> u64 {
         self.version.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn worktree_version(&self) -> u64 {
+        self.worktree_version.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub fn branch_state(&self, previous: u64) -> Result<(StatusSnapshot, bool)> {
+        let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+        let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
+        let snapshot = reader.history_status(self.version(), true)?;
+        let reuse_local =
+            previous >= self.worktree_version() && !self.gitdir.join("index.lock").exists();
+        Ok((snapshot, reuse_local))
     }
 
     #[cfg(any(feature = "desktop", test))]
@@ -79,15 +101,16 @@ impl Workspace {
     }
 
     pub fn log(&self, version: u64, offset: usize, limit: usize) -> Result<LogPage> {
-        self.read(version, |reader| reader.log(offset, limit))
+        self.read(version, |reader| reader.log(version, offset, limit))
     }
 
     #[cfg(any(feature = "desktop", test))]
     pub fn initial_log(&self, limit: usize) -> Result<(StatusSnapshot, LogPage)> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
-        let reader = self.reader.lock().map_err(|err| err.to_string())?;
+        let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
         let snapshot = reader.history_status(self.version(), false)?;
-        Ok((snapshot, reader.log(0, limit)?))
+        let page = reader.log(snapshot.version, 0, limit)?;
+        Ok((snapshot, page))
     }
 
     #[cfg(feature = "desktop")]
@@ -100,19 +123,27 @@ impl Workspace {
     }
 
     #[cfg(feature = "desktop")]
-    pub fn path_history(
-        &self,
-        version: u64,
-        path: &str,
-        revisions: &[String],
-    ) -> Result<Vec<String>> {
+    pub fn path_history(&self, path: &str, revisions: &[String]) -> Result<Vec<String>> {
         commands::validate_path(path)?;
-        self.read(version, |reader| reader.path_history(path, revisions))
+        self.read_history(|reader| reader.path_history(path, revisions))
     }
 
-    pub fn files(&self, version: u64, revision: &str, stash: bool) -> Result<Vec<File>> {
-        self.read(version, |reader| {
-            if stash { reader.stash_files(revision) } else { reader.revision_files(revision) }
+    // Full object IDs are immutable. Serialize history reads without blocking index or ref writes.
+    fn read_history<T>(&self, read: impl FnOnce(&Reader) -> Result<T>) -> Result<T> {
+        let mut slot = self.history.lock().map_err(|err| err.to_string())?;
+        if slot.is_none() {
+            *slot = Some(Reader::open(&self.workdir)?);
+        }
+        read(slot.as_ref().expect("history reader initialized"))
+    }
+
+    pub fn files(&self, revision: &str, stash: bool) -> Result<Vec<File>> {
+        self.read_history(|reader| {
+            if stash {
+                reader.stash_files(revision)
+            } else {
+                reader.revision_files(revision)
+            }
         })
     }
 
@@ -124,6 +155,9 @@ impl Workspace {
         path: &str,
     ) -> Result<Option<Entry>> {
         commands::validate_path(path)?;
+        if matches!(side, "revision" | "stash") {
+            return self.read_history(|reader| reader.diff(side, revision, path));
+        }
         self.read(version, |reader| reader.diff(side, revision, path))
     }
 
@@ -178,11 +212,16 @@ impl Workspace {
 
     pub fn execute(&self, action: Action, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
         let read_only = matches!(action, Action::Console { .. });
+        let refs_only = action.deletes_branches();
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
         let result = commands::run(action, &reader, self.version(), &self.workdir, emit);
         if !read_only {
-            self.invalidate();
+            if refs_only {
+                self.invalidate_refs();
+            } else {
+                self.invalidate();
+            }
             // A command can replace the index and refs or change repository config.
             *reader = Reader::open(&self.workdir)?;
         }
@@ -237,8 +276,10 @@ impl Workspaces {
             gitdir,
             common,
             reader: Mutex::new(reader),
+            history: Mutex::new(None),
             shared,
             version: AtomicU64::new(1),
+            worktree_version: AtomicU64::new(1),
         });
         entries.insert(id, Arc::clone(&entry));
         Ok(entry)

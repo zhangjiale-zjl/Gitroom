@@ -2152,9 +2152,40 @@ async function run() {
       await activate(local);
       await waitText('.filters [data-action="filter:branch"]', localBranch);
       await click(local, 1, 0, 'right');
+      // Hold the working-tree read. The checked-out branch and task must be visible independently.
+      await evaluate(`(() => {
+        const send = window.fetch;
+        const qa = window.checkoutQA = { logs: 0 };
+        window.fetch = (url, options) => {
+          if (String(url).endsWith('/repository_log')) qa.logs++;
+          if (String(url).endsWith('/repository_status') && !qa.release) {
+            return new Promise(resolve => {
+              qa.release = () => {
+                window.fetch = send;
+                resolve(send.call(window, url, options));
+              };
+            });
+          }
+          return send.call(window, url, options);
+        };
+      })()`);
       await activate(menuAction('checkout-ref:local:' + localBranch));
       await until(() => branchName() === localBranch, 'branch context menu checks out the target');
       await waitText('.branch-quick', localBranch);
+      await until(() => evaluate('Boolean(window.checkoutQA.release)'), 'working-tree scan requested');
+      assert.equal(await evaluate('window.checkoutQA.logs'), 0);
+      await waitText('#notifications .task-row[data-status=running]', 'Switch branch');
+      const external = path.join(graphRepo, 'edited-during-switch.txt');
+      fs.writeFileSync(external, 'external edit\n');
+      await evaluate('window.checkoutQA.release(); delete window.checkoutQA');
+      await waitText('#notifications .task-row[data-status=completed]', 'Switch branch');
+      await activate(actionSelector('tab:changes'));
+      await waitText('#left-panel', 'edited-during-switch.txt');
+      fs.unlinkSync(external);
+      await until(() => evaluate('!document.querySelector("#left-panel").textContent.includes("edited-during-switch.txt")'),
+        'watcher updates Changes after checkout');
+      await activate(actionSelector('tab:log'));
+      console.log('PASS checkout publishes HEAD before status, reuses history, tracks concurrent edits and reports progress');
       await activate('.branch-quick');
       await activate(menuAction('checkout:main'));
       await until(() => branchName() === 'main', 'top branch menu checks out main');

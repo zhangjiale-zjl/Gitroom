@@ -124,6 +124,18 @@ pub enum Action {
     },
 }
 
+impl Action {
+    pub fn deletes_branches(&self) -> bool {
+        match self {
+            Self::DeleteBranch { .. } => true,
+            Self::BranchBatch { actions } => {
+                !actions.is_empty() && actions.iter().all(Self::deletes_branches)
+            }
+            _ => false,
+        }
+    }
+}
+
 struct Invocation {
     args: Vec<String>,
     input: Option<Vec<u8>>,
@@ -591,6 +603,98 @@ fn delete_remote_and_locals(
     Ok(0)
 }
 
+// Keep the command line below the Windows limit, even when an argument needs escaping.
+const LOCAL_DELETE_ARGUMENT_BYTES: usize = 12 * 1024;
+
+fn delete_local_batch(
+    actions: &[Action],
+    reader: &Reader,
+    path: &Path,
+    emit: &(dyn Fn(Event) + Sync),
+    failures: &mut Vec<String>,
+) -> usize {
+    let mut names = Vec::new();
+    let mut bytes = 0;
+    let mut force = None;
+    let mut consumed = 0;
+    for action in actions {
+        let Action::DeleteBranch {
+            branch,
+            remote: None,
+            force_tip,
+            local_branches,
+        } = action
+        else {
+            break;
+        };
+        let forced = force_tip.is_some();
+        if !local_branches.is_empty()
+            || force.is_some_and(|value| value != forced)
+            || bytes + branch.len() + 1 > LOCAL_DELETE_ARGUMENT_BYTES
+        {
+            break;
+        }
+        force = Some(forced);
+        consumed += 1;
+        let check = branch_deletion(reader, branch, None, force_tip.as_deref());
+        if let Err(error) = check {
+            failures.push(format!("Delete {branch}: {error}"));
+            continue;
+        }
+        if !forced
+            && reader
+                .git
+                .find_reference(&format!("refs/heads/{branch}"))
+                .is_err()
+        {
+            failures.push(format!("Delete {branch}: local branch not found"));
+            continue;
+        }
+        bytes += branch.len() + 1;
+        names.push(branch.as_str());
+    }
+    if names.is_empty() {
+        return consumed;
+    }
+    let flag = if force == Some(true) { "-D" } else { "-d" };
+    let mut command = Invocation::new(["branch", flag, "--"]);
+    command
+        .args
+        .extend(names.iter().map(|name| (*name).to_owned()));
+    let stderr = Mutex::new(String::new());
+    let result = execute(path, command, &|event| {
+        if event.stream == "stderr" {
+            stderr.lock().unwrap().push_str(&event.text);
+        }
+        emit(event);
+    });
+    if matches!(result, Ok(0)) {
+        return consumed;
+    }
+    // Git can remove a subset. Check live refs for the result, using stderr only for diagnostics.
+    let stderr = stderr.into_inner().unwrap();
+    let fallback = match result {
+        Err(error) => error,
+        Ok(code) => format!("Git exited with code {code}. See Console for details."),
+    };
+    let messages: std::collections::HashMap<_, _> = stderr
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once('\'')?;
+            let (name, _) = rest.split_once('\'')?;
+            Some((name, line))
+        })
+        .collect();
+    for name in names {
+        let reference = reader.git.find_reference(&format!("refs/heads/{name}"));
+        if !matches!(reference, Err(ref error) if error.code() == git2::ErrorCode::NotFound) {
+            let message = messages.get(name).copied().unwrap_or(&fallback);
+            failures.push(format!("Delete {name}: {message}"));
+        }
+    }
+    consumed
+}
+
 pub fn run(
     action: Action,
     reader: &Reader,
@@ -614,7 +718,15 @@ pub fn run(
         }
         let mut failures = Vec::new();
         let total = actions.len();
-        for action in actions {
+        let mut actions = actions.into_iter();
+        while !actions.as_slice().is_empty() {
+            let consumed =
+                delete_local_batch(actions.as_slice(), reader, path, emit, &mut failures);
+            if consumed > 0 {
+                actions.nth(consumed - 1);
+                continue;
+            }
+            let action = actions.next().expect("remaining branch action");
             let label = match &action {
                 Action::DeleteBranch { branch, remote, .. } => match remote {
                     Some(remote) => format!("Delete {remote}/{branch}"),

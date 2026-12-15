@@ -28,7 +28,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 | Diff | 文件按钮显示文件名和序号，可在浮层菜单按名称和路径选择文件。Hunk 工具栏的 `↑ / ↓` 切换改动块，在文件边界单击滚到边缘、双击切换相邻文件。窄画布自动使用 Unified，支持手动选择 Split / Unified 和横向滚动。Log 嵌入 Diff 折叠为单行工具栏以释放 Commit 列表空间。浮窗可折叠为可拖动的标题栏。全屏或最大化时拖动标题栏可恢复为浮窗并继续移动。文件列表双击以浮窗 Split 打开所选文件。 |
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |
 | Worktrees | 左侧列出 Current / Linked 工作树、分支和路径，提供创建与 Prune。右侧显示路径、分支、工作区和锁定状态，提供 Open as project、Lock / Unlock、Remove 和 Submodules。 |
-| Notifications | 右下角的铃铛展开任务面板。确认 Remove 后立即返回工作区，面板显示项目、工作树目录、排队或执行状态和耗时。任务完成后可查看结果及 Git 错误。桌面版同时记录 Fetch、Pull 和 Push。面板保留本次会话最近 24 条结果，Clear finished 清空已结束的任务。 |
+| Notifications | 右下角的铃铛展开任务面板，显示项目、操作目标、任务状态和用时。桌面版记录分支切换、创建、重命名、删除、工作树移除、Fetch、Pull 和 Push。面板保留本次会话最近 24 条结果，Clear finished 清空已结束的任务。 |
 | Console | 底部抽屉默认收起，支持拖动调高。每个项目在当前浏览器会话中维护独立的 Console 标签卡、输出和输入历史。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭会话，新会话复用最小可用编号。输入 `help`、`clear`、`git status`、`git branch [-a]`、`git log [--oneline]`、`git diff [--staged]` 后即时回显。UI 操作写入活跃会话，命令失败展示退出状态。 |
 | 设置与主题 | 在 Settings → Appearance & Behavior → Appearance 选择 System、Light 或 Dark。默认 System 实时跟随系统，Light 和 Dark 固定配色。桌面端在 `workspaces.json` 的 `state.theme` 保存主题。浏览器原型在 `gitroom-prototype:projects` 的 `theme` 字段保存主题，在 `gitroom-prototype:window-close` 保存 System Settings 页的示例退出偏好。 |
 | 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题选项提供配色预览、文字和原生单选状态。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
@@ -199,15 +199,22 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 
 Rust 按规范化工作区路径生成稳定 ID，识别普通仓库、链接工作树的 gitdir、公共目录和索引路径。只读接口复用仓库句柄、对象缓存和引用快照，在浏览或监听事件触发时直接读取状态，避免 Windows 为每次查询启动 `git.exe`。切换项目先呈现上次快照，再用带版本号的增量结果刷新。过期的查询结果按工作区和快照版本丢弃。[Tauri 进程模型](https://v2.tauri.app/concept/process-model/) · [Tauri IPC](https://v2.tauri.app/concept/inter-process-communication/) · [gix Repository](https://docs.rs/gix/latest/gix/struct.Repository.html) · [git2 Repository](https://docs.rs/git2/latest/git2/struct.Repository.html)
 
-Git CLI 按明确的参数数组启动，实时捕获 stdout、stderr 和退出码。索引写入按工作树串行，共享引用写入按公共 gitdir 串行。Hunk 暂存用带快照版本的补丁先校验，再通过 `git apply --cached` 更新索引。取消暂存应用反向补丁。操作完成后统一重新读取索引、HEAD 和引用，防止前端在外部写入或 Hooks 执行后显示失效的成功状态。
+Git CLI 按明确的参数数组启动，实时捕获 stdout、stderr 和退出码。索引写入按工作树串行，共享引用写入按公共 gitdir 串行。Hunk 暂存用带快照版本的补丁先校验，再通过 `git apply --cached` 更新索引。取消暂存应用反向补丁。
+
+分支操作完成后先读取 HEAD 和引用。顶栏、分支列表和 Log 先更新，工作区状态独立刷新。仅引用发生变化且 HEAD、当前分支和工作区版本均保持一致时，沿用已就绪的文件列表和行数。多选本地分支时，连续且删除方式一致的目标共用一次 Git 调用，并按参数长度分批。强制删除逐项核对确认时的提交 ID。Git 部分成功时按实际引用和命令诊断汇总结果。远端删除保留各自的远端命令及对关联本地分支的复核。
 
 ### 文件系统监听
 
-后端使用 `notify`，Windows 使用 `ReadDirectoryChangesW`，监听工作区和解析后的 gitdir。将路径事件映射到 worktree、index、HEAD 或 refs，按仓库合并并在约 150 ms 的安静期后刷新受影响的快照。编辑器的临时文件与多次 rename 合并入同一批次。忽略 `.git/index.lock` 的临时噪声及 linked worktree 对应锁文件，索引读刷新等待锁释放，并响应最终 `index` 替换和写操作完成。事件溢出或监控恢复时安排整仓状态校验。[notify 文档](https://docs.rs/notify/latest/notify/) · [ReadDirectoryChangesW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw)
+后端使用 `notify` 递归监听工作区和解析后的 Git 目录，按仓库记录引用和工作区的变更版本。事件到达时更新版本，安静约 150 ms 后合并通知前端。前端对照已读取的快照版本，仅补读尚未覆盖的变化。Windows 下过滤父目录时间戳更新，保留文件写入、目录创建、移除、重命名及事件溢出后的重新扫描。Git 元数据目录里的临时锁文件和 `packed-refs.new` 由最终文件替换事件覆盖。工作区的 `Cargo.lock` 等源码文件按普通文件处理。[notify 文档](https://docs.rs/notify/latest/notify/) · [ReadDirectoryChangesW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw)
 
 ### 大仓库渲染
 
-Log 按游标分段读取提交和父边。后端返回稳定的提交与图谱行 ID，前端在同一扁平虚拟列表内渲染可见行及少量缓冲行，使图谱、提交列和横向滚动保持对齐。Diff 按文件读取并展平文件标题、Hunk 标题、代码行和行对。Split 两列共用行高和滚动锚点。按冷启动、项目切换延迟、滚动帧时与内存占用测量 Windows 大仓库表现。
+| 模块 | 随规模增长的工作 | 执行策略 |
+| --- | --- | --- |
+| Branches | 枚举引用、查找上游和计算领先落后数 | 每次快照读取一份配置，复用相同的引用目标和提交对。分支树按需渲染展开的子目录，选中状态只更新相关行。 |
+| Log | 遍历提交图、排序和路径过滤 | 按去重后的提交起点判断是否重读历史，起点相同时保留加载页。前端按行集合复用排序，按提交 ID 定位选中项。路径过滤在批次内按树 ID 复用查找结果。 |
+| Changes | 工作区扫描、文本行数统计和目录排序 | 大批普通未跟踪文件最多使用四个工作线程统计，二进制和有特殊属性的文件交给 Git 处理。目录顺序随文件快照更新，单个补丁返回时只更新对应条目。 |
+| Diff 和 Stashes | 计算文件差异、行内高亮和重绘 | 历史文件、补丁和路径查询按提交 ID 使用独立的只读句柄。分支比较按文件路径读取，涉及新增、删除时复核重命名。长补丁只计算渲染范围内的行内高亮。选中提交和 Stash 内容保持一致时复用面板。 |
 
 ### Console
 

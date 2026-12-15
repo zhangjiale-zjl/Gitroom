@@ -198,10 +198,11 @@ fn stash_previews_read_saved_tracked_and_untracked_images() {
     assert_eq!(bytes, fresh);
 
     let version = workspace.version();
-    let shown = workspace.files(version, revision, true).unwrap();
+    workspace.invalidate();
+    let shown = workspace.files(revision, true).unwrap();
     assert!(shown.contains(&('A', "untracked.png".into(), 0, 0)));
     assert!(shown.contains(&('A', "untracked.txt".into(), 1, 0)));
-    assert!(!workspace.files(version, revision, false).unwrap().iter().any(|item| item.1 == "untracked.png"));
+    assert!(!workspace.files(revision, false).unwrap().iter().any(|item| item.1 == "untracked.png"));
     let text = workspace.diff(version, "stash", Some(revision), "untracked.txt").unwrap().unwrap();
     assert_eq!(text.hunks[0].lines[0].3, "saved text");
 }
@@ -337,7 +338,7 @@ fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
     let page = active.log(snapshot.version, 0, 1).unwrap();
     assert!(page.more);
     assert_eq!(page.rows[0].oid, head);
-    let files = active.files(snapshot.version, &head, false).unwrap();
+    let files = active.files(&head, false).unwrap();
     assert_eq!(files, vec![('M', "engine file.txt".into(), 1, 1)]);
     assert_eq!(
         active
@@ -509,6 +510,168 @@ fn branch_comparison_reads_real_commits_and_tree_diffs() {
 }
 
 #[test]
+fn branch_snapshots_reuse_worktree_only_for_ref_changes_and_log_only_for_equal_tips() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    git(path, &["commit", "--allow-empty", "-m", "Base"]);
+    git(path, &["branch", "alias"]);
+    git(path, &["switch", "-c", "topic"]);
+    git(path, &["commit", "--allow-empty", "-m", "Unique tip"]);
+    let tip = git(path, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(path, &["switch", "main"]);
+    git(path, &["pack-refs", "--all"]);
+    let ws = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    let key = |snapshot: &crate::repository::StatusSnapshot| {
+        serde_json::to_value(snapshot).unwrap()["logKey"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let initial = ws.status().unwrap();
+    let delete = |branch: &str, force_tip| Action::DeleteBranch {
+        branch: branch.into(),
+        remote: None,
+        force_tip,
+        local_branches: vec![],
+    };
+    assert_eq!(ws.execute(delete("alias", None), &|_| {}).unwrap(), 0);
+    let (removed, reuse) = ws.branch_state(initial.version).unwrap();
+    assert!(reuse);
+    assert_eq!(key(&removed), key(&initial));
+    assert!(ws.diff(initial.version, "working", None, "file").is_err());
+
+    assert_eq!(
+        ws.execute(
+            Action::Checkout {
+                branch: "topic".into()
+            },
+            &|_| {}
+        )
+        .unwrap(),
+        0
+    );
+    let (switched, reuse) = ws.branch_state(removed.version).unwrap();
+    assert!(!reuse);
+    assert_eq!(switched.head.as_deref(), Some(tip.as_str()));
+    assert_eq!(key(&switched), key(&initial));
+    assert_eq!(
+        ws.execute(
+            Action::Checkout {
+                branch: "main".into()
+            },
+            &|_| {}
+        )
+        .unwrap(),
+        0
+    );
+    let current = ws.status().unwrap();
+    assert_eq!(
+        ws.execute(delete("topic", Some(tip.clone())), &|_| {})
+            .unwrap(),
+        0
+    );
+    let (pruned, reuse) = ws.branch_state(current.version).unwrap();
+    assert!(reuse);
+    assert_ne!(key(&pruned), key(&current));
+    assert!(ws
+        .log(pruned.version, 0, 1)
+        .unwrap()
+        .rows
+        .iter()
+        .all(|row| row.oid != tip));
+
+    fs::write(path.join("external.txt"), "changed\n").unwrap();
+    ws.invalidate();
+    ws.invalidate_refs();
+    assert!(!ws.branch_state(pruned.version).unwrap().1);
+    assert_eq!(ws.status().unwrap().changes.len(), 1);
+}
+
+#[test]
+fn branch_tracking_counts_use_configured_fetch_refspecs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    git(path, &["commit", "--allow-empty", "-m", "Base"]);
+    git(path, &["remote", "add", "origin", "."]);
+    git(
+        path,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/mirror/*",
+        ],
+    );
+    git(
+        path,
+        &["update-ref", "refs/remotes/origin/mirror/upstream", "HEAD"],
+    );
+    git(path, &["commit", "--allow-empty", "-m", "Ahead"]);
+    git(path, &["branch", "alias"]);
+    for name in ["main", "alias"] {
+        git(
+            path,
+            &["config", &format!("branch.{name}.remote"), "origin"],
+        );
+        git(
+            path,
+            &[
+                "config",
+                &format!("branch.{name}.merge"),
+                "refs/heads/upstream",
+            ],
+        );
+    }
+    let ws = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    let snapshot = serde_json::to_value(ws.status().unwrap()).unwrap();
+    let branches = snapshot["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), ["main", "alias"].len());
+    for branch in branches {
+        assert_eq!(branch["remote"], "origin");
+        assert_eq!(branch["upstream"], "upstream");
+        assert_eq!(branch["ahead"], 1);
+        assert_eq!(branch["behind"], 0);
+    }
+}
+
+#[test]
+fn large_untracked_scan_preserves_attributes_binary_files_and_edits() {
+    const FILES: usize = 520;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    initialize(path);
+    fs::write(path.join(".gitattributes"), "*.bin -diff\n").unwrap();
+    for i in 0..FILES {
+        fs::write(path.join(format!("a-{i}.txt")), "a\nb").unwrap();
+    }
+    fs::write(path.join("binary.bin"), "one\ntwo\n").unwrap();
+    fs::write(path.join("zero.txt"), b"binary\0data").unwrap();
+    let ws = Workspaces::default().open(path.to_str().unwrap()).unwrap();
+    let snapshot = serde_json::to_value(ws.status().unwrap()).unwrap();
+    let changes = snapshot["changes"].as_array().unwrap();
+    let others = [".gitattributes", "binary.bin", "zero.txt"];
+    assert_eq!(changes.len(), FILES + others.len());
+    for change in changes {
+        let expected = match change["path"].as_str().unwrap() {
+            ".gitattributes" => 1,
+            "binary.bin" | "zero.txt" => 0,
+            _ => "a\nb".lines().count(),
+        };
+        assert_eq!(change["workingTotals"], serde_json::json!([expected, 0]));
+    }
+    fs::write(path.join("a-0.txt"), "abc").unwrap();
+    let next = serde_json::to_value(ws.status().unwrap()).unwrap();
+    let edited = next["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == "a-0.txt")
+        .unwrap();
+    assert_eq!(edited["workingTotals"], serde_json::json!([1, 0]));
+}
+
+#[test]
 fn branch_batch_continues_after_git_refuses_a_branch() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -555,6 +718,13 @@ fn branch_batch_continues_after_git_refuses_a_branch() {
         ["main", "unmerged"]
     );
     let events = events.into_inner().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.text.starts_with("git branch -d --"))
+            .count(),
+        1
+    );
     let summary = events
         .iter()
         .position(|event| event.text.contains("1 succeeded, 2 failed"))

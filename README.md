@@ -8,7 +8,11 @@
 
 在顶部项目标签或 **Worktrees** 列表项上右键，选择 **Open in File Explorer**，即可在 Windows 文件资源管理器中打开对应的工作树根目录。
 
-在 **Worktrees** 里确认 **Remove** 后，Gitroom 在后台移除工作树及其目录。可继续切换项目和视图。右下角的 **Notifications** 显示任务状态、已用时间和失败原因，也记录 Fetch、Pull 和 Push 的结果。**Clear finished** 清除本次会话中已结束的任务。
+右下角的 **Notifications** 显示分支切换、创建、重命名、删除、工作树移除和 Fetch、Pull、Push 的任务状态、用时及结果。**Clear finished** 清除本次会话中已结束的任务。
+
+切换分支后，顶栏和分支树先显示 Git 确认的当前分支，**Changes** 在后台更新文件列表和行数。多选本地分支删除时，Gitroom 按删除方式分批执行，保留未合并检查和工作树保护。部分删除失败时，分支树显示实际保留的分支，**Console** 列出失败原因。
+
+在 **Worktrees** 里确认 **Remove** 后，Gitroom 在后台移除工作树及其目录。可以继续切换项目和视图。
 
 桌面版底部状态栏显示当前项目有效的 Git 提交作者和邮箱。信息按工作树读取，悬停可查看完整值。
 

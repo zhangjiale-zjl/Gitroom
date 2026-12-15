@@ -13,7 +13,7 @@ type Remote = { name: string; url: string; branches: Record<string, string> };
 export type Stash = { id: string; name: string; oid: string };
 type Worktree = { path: string; branch: string; locked: boolean; missing: boolean };
 export type Snapshot = {
-  version: number; head: string | null; branch: string | null; unborn: boolean;
+  version: number; logKey: string; head: string | null; branch: string | null; unborn: boolean;
   branches: Branch[]; remotes: Remote[]; tags: Record<string, string>;
   changes: {
     path: string; index: string | null; working: string | null; unmerged: boolean;
@@ -68,16 +68,17 @@ export const native = {
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string, worktree?: string) => invoke<void>('open_repository_folder', { id, worktree }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
+  branches: (id: string, previous: number) => invoke<[Snapshot, boolean]>('repository_branches', { id, previous }),
   initialLog: (id: string, limit: number) =>
     invoke<[Snapshot, Page]>('repository_initial_log', { id, limit }),
   author: (id: string) => invoke<GitAuthor | null>('repository_author', { id }),
   log: (id: string, version: number, offset: number, limit: number) =>
     invoke<Page>('repository_log', { id, version, offset, limit }),
   trackedPaths: (id: string) => invoke<string[]>('tracked_paths', { id }),
-  pathHistory: (id: string, version: number, path: string, revisions: string[]) =>
-    invoke<string[]>('path_history', { id, version, path, revisions }),
-  files: (id: string, version: number, revision: string, stash = false) =>
-    invoke<File[]>('revision_files', { id, version, revision, stash }),
+  pathHistory: (id: string, path: string, revisions: string[]) =>
+    invoke<string[]>('path_history', { id, path, revisions }),
+  files: (id: string, revision: string, stash = false) =>
+    invoke<File[]>('revision_files', { id, revision, stash }),
   diff: (id: string, version: number, side: string, revision: string | null, path: string) =>
     invoke<Entry | null>('repository_diff', { id, version, side, revision, path }),
   revisionImagePreview: (id: string, revision: string, path: string, stash: boolean) =>
@@ -89,9 +90,9 @@ export const native = {
     output.onmessage = receive;
     return invoke<number>('repository_action', { id, action, output });
   },
-  listen: (changed: (id: string, version: number, configChanged: boolean) => void, warning: (message: string) => void) => {
-    void listen<{ id: string; version: number; configChanged: boolean }>('repository-invalidated', ({ payload }) =>
-      changed(payload.id, payload.version, payload.configChanged));
+  listen: (changed: (id: string, version: number, worktreeVersion: number, configChanged: boolean) => void, warning: (message: string) => void) => {
+    void listen<{ id: string; version: number; worktreeVersion: number; configChanged: boolean }>('repository-invalidated', ({ payload }) =>
+      changed(payload.id, payload.version, payload.worktreeVersion, payload.configChanged));
     void listen<string>('repository-warning', ({ payload }) => warning(payload));
   },
   load: () => invoke<Record<string, unknown> | null>('load_preferences'),

@@ -20,6 +20,31 @@ pub type Line = (u32, u32, char, String);
 type LineTotals = (usize, usize);
 const LINE_COUNT_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_DIRECT_LINE_COUNT_BYTES: u64 = 8 * 1024 * 1024;
+const FILES_PER_WORKER: usize = 128;
+const MAX_LINE_COUNT_WORKERS: usize = 4;
+
+struct UntrackedFile<'a> {
+    key: &'a [u8],
+    path: &'a Path,
+    size: u64,
+}
+
+impl<'a> UntrackedFile<'a> {
+    fn from_delta(delta: DiffDelta<'a>) -> Option<Self> {
+        let file = delta.new_file();
+        if delta.status() != Delta::Untracked
+            || !matches!(file.mode(), FileMode::Blob | FileMode::BlobExecutable)
+            || file.size() > MAX_DIRECT_LINE_COUNT_BYTES
+        {
+            return None;
+        }
+        Some(Self {
+            key: delta.old_file().path_bytes()?,
+            path: file.path()?,
+            size: file.size(),
+        })
+    }
+}
 
 #[derive(Serialize)]
 pub struct BranchHistory {
@@ -113,6 +138,7 @@ pub struct Worktree {
 #[serde(rename_all = "camelCase")]
 pub struct StatusSnapshot {
     pub version: u64,
+    log_key: String,
     pub head: Option<String>,
     pub branch: Option<String>,
     pub unborn: bool,
@@ -127,6 +153,7 @@ pub struct StatusSnapshot {
 pub struct Reader {
     pub git: Repository,
     objects: Option<gix::ThreadSafeRepository>,
+    log_tips: Option<(u64, Vec<Oid>)>,
 }
 
 fn error(error: impl std::fmt::Display) -> String {
@@ -165,7 +192,11 @@ impl Reader {
         let objects = gix::open(git.workdir().expect("non-bare repository"))
             .ok()
             .map(|repo| repo.into_sync());
-        Ok(Self { git, objects })
+        Ok(Self {
+            git,
+            objects,
+            log_tips: None,
+        })
     }
 
     pub fn intent_path(&self) -> Result<PathBuf> {
@@ -196,8 +227,16 @@ impl Reader {
     fn references(
         &self,
         include_tracking_counts: bool,
+        tips: &mut Vec<Oid>,
     ) -> Result<(Vec<Branch>, Vec<Remote>, BTreeMap<String, String>)> {
         let mut branches = Vec::new();
+        let config = self
+            .git
+            .config()
+            .and_then(|mut config| config.snapshot())
+            .map_err(error)?;
+        let mut upstreams = HashMap::new();
+        let mut distances = HashMap::new();
         let mut remotes: BTreeMap<String, Remote> = self
             .git
             .remotes()
@@ -222,55 +261,69 @@ impl Reader {
             })
             .collect();
         let mut tags = BTreeMap::new();
+        let mut targets = HashMap::new();
         for reference in self.git.references().map_err(error)? {
             let reference = reference.map_err(error)?;
             let Some(name) = reference.name() else {
                 continue;
             };
-            let Ok(object) = reference.peel_to_commit() else {
+            if !is_log_ref(name) {
+                continue;
+            }
+            let Some(target) = reference
+                .target()
+                .or_else(|| reference.resolve().ok()?.target())
+            else {
                 continue;
             };
-            let oid = object.id().to_string();
+            let Some(id) = *targets
+                .entry(target)
+                .or_insert_with(|| reference.peel_to_commit().ok().map(|commit| commit.id()))
+            else {
+                continue;
+            };
+            tips.push(id);
+            if name.starts_with("refs/remotes/") && reference.symbolic_target().is_some() {
+                continue;
+            }
+            let oid = id.to_string();
             if let Some(short) = name.strip_prefix("refs/heads/") {
-                let upstream_ref = self
-                    .git
-                    .branch_upstream_name(name)
+                let remote = config
+                    .get_str(&format!("branch.{short}.remote"))
                     .ok()
-                    .and_then(|value| value.as_str().map(str::to_owned));
-                let remote = self
-                    .git
-                    .branch_upstream_remote(name)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_owned));
-                let upstream = self.git.branch_upstream_merge(name).ok().and_then(|value| {
-                    value
-                        .as_str()
-                        .and_then(|name| name.strip_prefix("refs/heads/"))
-                        .map(str::to_owned)
-                });
-                let (ahead, behind) = if include_tracking_counts {
-                    upstream_ref
-                        .as_deref()
-                        .and_then(|name| self.git.refname_to_id(name).ok())
-                        .and_then(|other| self.git.graph_ahead_behind(object.id(), other).ok())
-                        .unwrap_or_default()
-                } else {
-                    (0, 0)
-                };
+                    .filter(|s| !s.is_empty());
+                let merge = config.get_str(&format!("branch.{short}.merge")).ok();
+                let upstream = merge.and_then(|value| value.strip_prefix("refs/heads/"));
+                // Resolve each tracking target through Git's fetch refspec, including custom mappings.
+                let other = remote
+                    .zip(merge)
+                    .filter(|_| include_tracking_counts)
+                    .and_then(|key| {
+                        *upstreams.entry(key).or_insert_with(|| {
+                            let reference = self.git.branch_upstream_name(name).ok()?;
+                            self.git.refname_to_id(reference.as_str()?).ok()
+                        })
+                    });
+                let (ahead, behind) = other
+                    .filter(|other| *other != id)
+                    .map(|other| {
+                        *distances.entry((id, other)).or_insert_with(|| {
+                            self.git.graph_ahead_behind(id, other).unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
                 branches.push(Branch {
                     name: short.into(),
                     oid,
-                    remote,
-                    upstream,
+                    remote: remote.map(str::to_owned),
+                    upstream: upstream.map(str::to_owned),
                     ahead,
                     behind,
                 });
             } else if let Some(short) = name.strip_prefix("refs/remotes/") {
-                if reference.symbolic_target().is_none() {
-                    if let Some((remote, branch)) = short.split_once('/') {
-                        if let Some(target) = remotes.get_mut(remote) {
-                            target.branches.insert(branch.into(), oid);
-                        }
+                if let Some((remote, branch)) = short.split_once('/') {
+                    if let Some(target) = remotes.get_mut(remote) {
+                        target.branches.insert(branch.into(), oid);
                     }
                 }
             } else if let Some(short) = name.strip_prefix("refs/tags/") {
@@ -307,21 +360,20 @@ impl Reader {
         let working_renames = changed.contains(Status::WT_RENAMED);
         let mut include_untracked = working_renames;
         if changed.contains(Status::WT_NEW) && !working_renames {
-            let mut buffer = [0; LINE_COUNT_BUFFER_BYTES];
+            let mut files = Vec::new();
             for entry in statuses
                 .iter()
                 .filter(|entry| entry.status().contains(Status::WT_NEW))
             {
-                let stat = entry.index_to_workdir().and_then(|delta| {
-                    let path = delta.old_file().path_bytes()?;
-                    let lines = self.untracked_line_totals(&delta, &mut buffer)?;
-                    Some((path.to_vec(), lines))
-                });
-                if let Some((path, lines)) = stat {
-                    unstaged_totals.insert(path, lines);
+                if let Some(file) = entry.index_to_workdir().and_then(UntrackedFile::from_delta) {
+                    files.push(file);
                 } else {
                     include_untracked = true;
                 }
+            }
+            if !files.is_empty() {
+                unstaged_totals = self.untracked_totals(&files);
+                include_untracked |= files.len() != unstaged_totals.len();
             }
         }
         let working = Status::WT_DELETED
@@ -386,14 +438,25 @@ impl Reader {
     }
 
     pub fn history_status(
-        &self,
+        &mut self,
         version: u64,
         include_tracking_counts: bool,
     ) -> Result<StatusSnapshot> {
         let (head, branch, unborn) = self.read_head();
-        let (branches, remotes, tags) = self.references(include_tracking_counts)?;
+        let mut tips = Vec::new();
+        let (branches, remotes, tags) = self.references(include_tracking_counts, &mut tips)?;
+        if let Some(head) = &head {
+            tips.push(Oid::from_str(head).map_err(error)?);
+        }
+        // Log reachability depends on the unique commit tips, independent of ref names and HEAD labels.
+        tips.sort_unstable();
+        tips.dedup();
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        tips.hash(&mut key);
+        self.log_tips = Some((version, tips));
         Ok(StatusSnapshot {
             version,
+            log_key: format!("{:016x}", key.finish()),
             head,
             branch,
             unborn,
@@ -488,19 +551,15 @@ impl Reader {
         Ok(worktrees)
     }
 
-    pub fn log(&self, offset: usize, limit: usize) -> Result<LogPage> {
-        let limit = limit.clamp(1, 300);
-        let mut walk = self.git.revwalk().map_err(error)?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
-            .map_err(error)?;
+    pub fn log(&self, version: u64, offset: usize, limit: usize) -> Result<LogPage> {
+        if let Some((cached, tips)) = &self.log_tips {
+            if version == *cached {
+                return self.log_from_tips(tips, offset, limit);
+            }
+        }
         let mut tips = Vec::new();
         for reference in self.git.references().map_err(error)?.flatten() {
-            let eligible = reference.name().is_some_and(|value| {
-                ["refs/heads/", "refs/remotes/", "refs/tags/"]
-                    .iter()
-                    .any(|prefix| value.starts_with(prefix))
-            });
-            if eligible {
+            if reference.name().is_some_and(is_log_ref) {
                 if let Ok(commit) = reference.peel_to_commit() {
                     tips.push(commit.id());
                 }
@@ -511,7 +570,15 @@ impl Reader {
         }
         tips.sort_unstable();
         tips.dedup();
-        for tip in &tips {
+        self.log_from_tips(&tips, offset, limit)
+    }
+
+    fn log_from_tips(&self, tips: &[Oid], offset: usize, limit: usize) -> Result<LogPage> {
+        let limit = limit.clamp(1, 300);
+        let mut walk = self.git.revwalk().map_err(error)?;
+        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(error)?;
+        for tip in tips {
             walk.push(*tip).map_err(error)?;
         }
         let mut object_repo = self.objects.as_ref().map(|repo| repo.to_thread_local());
@@ -544,7 +611,7 @@ impl Reader {
         let next_offset = offset + ids.len();
         if offset == 0 {
             let visible: std::collections::HashSet<_> = ids.iter().copied().collect();
-            ids.extend(tips.into_iter().filter(|oid| !visible.contains(oid)));
+            ids.extend(tips.iter().filter(|oid| !visible.contains(oid)).copied());
         }
         let rows = ids.into_iter().map(collect_commit).collect::<Result<_>>()?;
         Ok(LogPage {
@@ -568,25 +635,30 @@ impl Reader {
             return Err("Path history accepts up to 300 revisions.".into());
         }
         let path = Path::new(path);
-        let at_path = |tree: git2::Tree<'_>| {
-            tree.get_path(path)
+        let mut entries = HashMap::new();
+        let mut at_path = |commit: &git2::Commit<'_>| -> Result<_> {
+            let tree_id = commit.tree_id();
+            if let Some(entry) = entries.get(&tree_id) {
+                return Ok(*entry);
+            }
+            let entry = commit
+                .tree()
+                .map_err(error)?
+                .get_path(path)
                 .ok()
-                .map(|entry| (entry.id(), entry.filemode()))
+                .map(|entry| (entry.id(), entry.filemode()));
+            entries.insert(tree_id, entry);
+            Ok(entry)
         };
         let mut matches = Vec::new();
         for revision in revisions {
             let id = Oid::from_str(revision).map_err(error)?;
             let commit = self.git.find_commit(id).map_err(error)?;
-            let after = at_path(commit.tree().map_err(error)?);
+            let after = at_path(&commit)?;
             let before = if commit.parent_count() == 0 {
                 None
             } else {
-                at_path(
-                    commit
-                        .parent(0)
-                        .and_then(|parent| parent.tree())
-                        .map_err(error)?,
-                )
+                at_path(&commit.parent(0).map_err(error)?)?
             };
             if before != after {
                 matches.push(revision.clone());
@@ -657,7 +729,12 @@ impl Reader {
         ])
     }
 
-    fn compare_branch_diff(&self, before: &str, after: &str) -> Result<Diff<'_>> {
+    fn compare_branch_diff(
+        &self,
+        before: &str,
+        after: &str,
+        path: Option<&str>,
+    ) -> Result<Diff<'_>> {
         let tree = |revision| {
             let oid = Oid::from_str(revision).map_err(error)?;
             self.git
@@ -669,15 +746,17 @@ impl Reader {
         let after = tree(after)?;
         let mut diff = self
             .git
-            .diff_tree_to_tree(Some(&before), Some(&after), Some(&mut diff_options(None)))
+            .diff_tree_to_tree(Some(&before), Some(&after), Some(&mut diff_options(path)))
             .map_err(error)?;
-        diff.find_similar(Some(DiffFindOptions::new().renames(true)))
-            .map_err(error)?;
+        if path.is_none() {
+            diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+                .map_err(error)?;
+        }
         Ok(diff)
     }
 
     pub fn compare_branch_files(&self, before: &str, after: &str) -> Result<Vec<File>> {
-        let diff = self.compare_branch_diff(before, after)?;
+        let diff = self.compare_branch_diff(before, after, None)?;
         (0..diff.deltas().len())
             .map(|index| file_patch(&diff, index).map(|(item, _)| item))
             .collect()
@@ -689,15 +768,17 @@ impl Reader {
         after: &str,
         path: &str,
     ) -> Result<Option<Entry>> {
-        let diff = self.compare_branch_diff(before, after)?;
-        let index = diff.deltas().position(|delta| {
-            delta
-                .new_file()
-                .path_bytes()
-                .or(delta.old_file().path_bytes())
-                == Some(path.as_bytes())
-        });
-        index.map(|index| entry(&diff, index)).transpose()
+        let mut diff = self.compare_branch_diff(before, after, Some(path))?;
+        // A single-path diff cannot recognize either end of a rename.
+        if diff
+            .get_delta(0)
+            .is_some_and(|d| matches!(d.status(), Delta::Added | Delta::Deleted))
+        {
+            diff = self.compare_branch_diff(before, after, None)?;
+        }
+        diff_file_index(&diff, path)
+            .map(|index| entry(&diff, index))
+            .transpose()
     }
 
     pub fn diff(&self, side: &str, revision: Option<&str>, path: &str) -> Result<Option<Entry>> {
@@ -795,29 +876,54 @@ impl Reader {
         Ok(())
     }
 
+    fn untracked_totals(&self, files: &[UntrackedFile<'_>]) -> HashMap<Vec<u8>, LineTotals> {
+        let count = |git: &Repository, batch: &[UntrackedFile<'_>]| {
+            let mut buffer = [0; LINE_COUNT_BUFFER_BYTES];
+            batch
+                .iter()
+                .filter_map(|file| {
+                    let lines = Self::untracked_line_totals(git, file, &mut buffer)?;
+                    Some((file.key.to_vec(), lines))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        if files.len() / FILES_PER_WORKER <= 1 {
+            return count(&self.git, files);
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(MAX_LINE_COUNT_WORKERS)
+            .min(files.len() / FILES_PER_WORKER);
+        let root = self.git.workdir().expect("non-bare repository");
+        // Each worker owns its Git attribute cache and reads at most one buffer at a time.
+        std::thread::scope(|scope| {
+            let mut batches = files.chunks(files.len().div_ceil(workers));
+            let first = batches.next().expect("nonempty file list");
+            let jobs: Vec<_> = batches
+                .map(|batch| {
+                    scope.spawn(move || Repository::open(root).ok().map(|git| count(&git, batch)))
+                })
+                .collect();
+            let mut totals = count(&self.git, first);
+            for job in jobs {
+                if let Ok(Some(batch)) = job.join() {
+                    totals.extend(batch);
+                }
+            }
+            totals
+        })
+    }
+
     fn untracked_line_totals(
-        &self,
-        delta: &DiffDelta<'_>,
+        git: &Repository,
+        file: &UntrackedFile<'_>,
         buffer: &mut [u8],
     ) -> Option<LineTotals> {
-        if delta.status() != Delta::Untracked {
-            return None;
-        }
-        let file = delta.new_file();
-        if !matches!(file.mode(), FileMode::Blob | FileMode::BlobExecutable)
-            || file.size() > MAX_DIRECT_LINE_COUNT_BYTES
-        {
-            return None;
-        }
-        let path = file.path()?;
-        let attribute = |name| {
-            self.git
-                .get_attr_bytes(path, name, AttrCheckFlags::FILE_THEN_INDEX)
-        };
+        let attribute = |name| git.get_attr_bytes(file.path, name, AttrCheckFlags::FILE_THEN_INDEX);
         if attribute("diff").ok()?.is_some() {
             return None;
         }
-        let mut input = WorktreeFile::open(self.git.workdir()?.join(path)).ok()?;
+        let mut input = WorktreeFile::open(git.workdir()?.join(file.path)).ok()?;
         let mut size = 0;
         let mut lines = 0;
         let mut last = None;
@@ -829,7 +935,7 @@ impl Reader {
             }
             let chunk = &buffer[..read];
             size += read as u64;
-            if size > file.size() || chunk.contains(&0) {
+            if size > file.size || chunk.contains(&0) {
                 return None;
             }
             lines += chunk.iter().filter(|&&byte| byte == b'\n').count();
@@ -837,7 +943,7 @@ impl Reader {
             could_expand_ident |= chunk.contains(&b'$');
         }
         // The bundled libgit2 clean filters are CRLF normalization and ident collapse.
-        if size != file.size() || (could_expand_ident && attribute("ident").ok()?.is_some()) {
+        if size != file.size || (could_expand_ident && attribute("ident").ok()?.is_some()) {
             return None;
         }
         Some((
@@ -872,6 +978,12 @@ impl Reader {
                 .map_err(error)
         }
     }
+}
+
+fn is_log_ref(name: &str) -> bool {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
 }
 
 fn status_kind(status: Status, flags: [Status; 4]) -> Option<char> {

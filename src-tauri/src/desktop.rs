@@ -8,11 +8,11 @@ use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
@@ -33,6 +33,7 @@ struct RepoWatch {
 struct Invalidated {
     id: String,
     version: u64,
+    worktree_version: u64,
     config_changed: bool,
 }
 
@@ -44,11 +45,96 @@ fn should_notify(path: &Path, repo: &Workspace) -> bool {
         return false;
     }
     if let Ok(relative) = path.strip_prefix(&repo.common) {
-        if relative.starts_with("objects") || relative.starts_with("logs") {
+        if relative.starts_with("objects")
+            || relative.starts_with("logs")
+            || relative == Path::new("packed-refs.new")
+        {
             return false;
         }
     }
-    !path.extension().is_some_and(|suffix| suffix == "lock")
+    !path.starts_with(&repo.common) || !path.extension().is_some_and(|suffix| suffix == "lock")
+}
+
+fn branch_metadata(path: &Path, repo: &Workspace) -> bool {
+    let Ok(relative) = path.strip_prefix(&repo.common) else {
+        return false;
+    };
+    [
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+        "packed-refs",
+        "config",
+    ]
+    .iter()
+    .any(|prefix| relative.starts_with(prefix))
+}
+
+const WATCH_QUIET: Duration = Duration::from_millis(150);
+const MAX_WATCH_INTERVAL: Duration = Duration::from_millis(600);
+const WATCH_BATCH: usize = 512;
+
+fn watch_changes(
+    repo: &Workspace,
+    events: &[notify::Result<notify::Event>],
+) -> Option<Invalidated> {
+    let mut changed = false;
+    let mut refs_only = true;
+    let mut config_changed = false;
+    for event in events {
+        match event {
+            Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
+            Ok(event) if !event.need_rescan() => {
+                for path in &event.paths {
+                    if !should_notify(path, repo) {
+                        continue;
+                    }
+                    // ReadDirectoryChangesW sends delayed parent timestamp updates after checkout.
+                    // Keep file writes, directory creation/removal/renames, and all rescan events.
+                    if cfg!(windows)
+                        && matches!(
+                            event.kind,
+                            notify::EventKind::Modify(notify::event::ModifyKind::Any)
+                        )
+                        && path.is_dir()
+                    {
+                        continue;
+                    }
+                    changed = true;
+                    refs_only &= branch_metadata(path, repo);
+                    config_changed |= (path.ends_with("config")
+                        && path.parent() == Some(repo.common.as_path()))
+                        || (path.ends_with("config.worktree")
+                            && path.parent() == Some(repo.gitdir.as_path()));
+                }
+            }
+            _ => {
+                changed = true;
+                refs_only = false;
+                config_changed = true;
+                break;
+            }
+        }
+    }
+    // Advance the version before debouncing so a subsequent status read already covers these edits.
+    changed.then(|| {
+        let version = if refs_only {
+            repo.invalidate_refs()
+        } else {
+            repo.invalidate()
+        };
+        Invalidated {
+            id: repo.project.id.clone(),
+            version,
+            // External configuration edits can change ignore rules or how Git interprets files.
+            worktree_version: if config_changed {
+                version
+            } else {
+                repo.worktree_version()
+            },
+            config_changed,
+        }
+    })
 }
 
 fn create_watcher(app: AppHandle) -> Result<RepoWatch> {
@@ -58,53 +144,35 @@ fn create_watcher(app: AppHandle) -> Result<RepoWatch> {
     })
     .map_err(|err| err.to_string())?;
     std::thread::spawn(move || {
-        while let Ok(first) = receiver.recv() {
-            let mut events = vec![first];
-            while events.len() < 512 {
-                match receiver.recv_timeout(Duration::from_millis(150)) {
-                    Ok(event) => events.push(event),
+        while let Ok(mut first) = receiver.recv() {
+            let started = Instant::now();
+            let mut pending = HashMap::<String, Invalidated>::new();
+            let desktop = app.state::<Desktop>();
+            loop {
+                let events: Vec<_> = std::iter::once(first)
+                    .chain(receiver.try_iter())
+                    .take(WATCH_BATCH)
+                    .collect();
+                for repo in desktop.repos.all() {
+                    if let Some(mut event) = watch_changes(&repo, &events) {
+                        if let Some(prev) = pending.get(&event.id) {
+                            event.config_changed |= prev.config_changed;
+                            event.worktree_version =
+                                prev.worktree_version.max(event.worktree_version);
+                        }
+                        pending.insert(event.id.clone(), event);
+                    }
+                }
+                if started.elapsed() >= MAX_WATCH_INTERVAL {
+                    break;
+                }
+                match receiver.recv_timeout(WATCH_QUIET) {
+                    Ok(event) => first = event,
                     Err(_) => break,
                 }
             }
-            let desktop = app.state::<Desktop>();
-            for repo in desktop.repos.all() {
-                let mut changed = false;
-                let mut config_changed = false;
-                for event in &events {
-                    match event {
-                        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
-                        Ok(event) if !event.need_rescan() => {
-                            for path in &event.paths {
-                                changed |= should_notify(path, &repo);
-                                config_changed |= (path.ends_with("config")
-                                    && path.parent() == Some(repo.common.as_path()))
-                                    || (path.ends_with("config.worktree")
-                                        && path.parent() == Some(repo.gitdir.as_path()));
-                            }
-                        }
-                        _ => {
-                            changed = true;
-                            config_changed = true;
-                            break;
-                        }
-                    }
-                }
-                if changed {
-                    for _ in 0..10 {
-                        if !repo.gitdir.join("index.lock").exists() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(60));
-                    }
-                    let _ = app.emit(
-                        "repository-invalidated",
-                        Invalidated {
-                            id: repo.project.id.clone(),
-                            version: repo.invalidate(),
-                            config_changed,
-                        },
-                    );
-                }
+            for event in pending.into_values() {
+                let _ = app.emit("repository-invalidated", event);
             }
         }
     });
@@ -120,8 +188,8 @@ fn watch_repository(app: &AppHandle, desktop: &Desktop, repo: &Workspace) -> Res
         *guard = Some(create_watcher(app.clone())?);
     }
     let watch = guard.as_mut().expect("watcher initialized");
-    for path in [&repo.workdir, &repo.gitdir, &repo.common] {
-        if !watch.paths.contains(path) {
+    for path in [&repo.workdir, &repo.common, &repo.gitdir] {
+        if !watch.paths.iter().any(|root| path.starts_with(root)) {
             watch
                 .watcher
                 .watch(path, RecursiveMode::Recursive)
@@ -201,6 +269,21 @@ async fn repository_status(app: AppHandle, id: String) -> Result<StatusSnapshot>
 }
 
 #[tauri::command]
+async fn repository_branches(
+    app: AppHandle,
+    id: String,
+    previous: u64,
+) -> Result<(StatusSnapshot, bool)> {
+    blocking(move || {
+        app.state::<Desktop>()
+            .repos
+            .get(&id)?
+            .branch_state(previous)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn repository_initial_log(
     app: AppHandle,
     id: String,
@@ -244,7 +327,6 @@ async fn tracked_paths(app: AppHandle, id: String) -> Result<Vec<String>> {
 async fn path_history(
     app: AppHandle,
     id: String,
-    version: u64,
     path: String,
     revisions: Vec<String>,
 ) -> Result<Vec<String>> {
@@ -252,7 +334,7 @@ async fn path_history(
         app.state::<Desktop>()
             .repos
             .get(&id)?
-            .path_history(version, &path, &revisions)
+            .path_history(&path, &revisions)
     })
     .await
 }
@@ -261,7 +343,6 @@ async fn path_history(
 async fn revision_files(
     app: AppHandle,
     id: String,
-    version: u64,
     revision: String,
     stash: Option<bool>,
 ) -> Result<Vec<File>> {
@@ -269,7 +350,7 @@ async fn revision_files(
         app.state::<Desktop>()
             .repos
             .get(&id)?
-            .files(version, &revision, stash.unwrap_or_default())
+            .files(&revision, stash.unwrap_or_default())
     })
     .await
 }
@@ -454,6 +535,7 @@ pub fn run() {
             open_repository,
             open_repository_folder,
             repository_status,
+            repository_branches,
             repository_initial_log,
             repository_author,
             repository_log,
