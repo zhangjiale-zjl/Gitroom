@@ -4545,7 +4545,10 @@ function showContextMenu(anchor, point) {
         anchor=$('left-panel').querySelector('.master-row.selected');
       }
       label=key==='worktree'?'Worktree':state.storage==='stash'?'Stash':'Shelf';
-      items=key==='worktree'?worktreeActions(currentWorktree()):storageActions();
+      items=key==='worktree'?[
+        ['worktree-folder:'+value,'Open in File Explorer','folder',true],
+        ...worktreeActions(currentWorktree())
+      ]:storageActions();
       break;
     case 'project': {
       const pinned=state.pin.has(value);

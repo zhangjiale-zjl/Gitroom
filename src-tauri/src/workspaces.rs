@@ -41,6 +41,32 @@ impl Workspace {
         self.version.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn folder_to_open(&self, worktree: Option<&str>) -> Result<PathBuf> {
+        use std::path::Path;
+
+        let directory = if let Some(path) = worktree.filter(|path| *path != self.project.path) {
+            let _gate = self.shared.lock().map_err(|err| err.to_string())?;
+            self.reader
+                .lock()
+                .map_err(|err| err.to_string())?
+                .worktrees()?
+                .into_iter()
+                .find(|tree| Path::new(&tree.path) == Path::new(path))
+                .map(|tree| PathBuf::from(tree.path))
+                .ok_or_else(|| format!("Worktree is no longer registered: {path}"))?
+        } else {
+            self.workdir.clone()
+        };
+        if !directory.is_dir() {
+            return Err(format!(
+                "Repository folder is unavailable: {}",
+                directory.display()
+            ));
+        }
+        Ok(directory)
+    }
+
     pub fn status(&self) -> Result<StatusSnapshot> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         if self.gitdir.join("index.lock").exists() {

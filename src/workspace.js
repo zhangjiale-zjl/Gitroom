@@ -2216,7 +2216,6 @@ function storageActions() {
 }
 
 function worktreeActions(tree) {
-
   return [['worktree-open','Open as project','folder'],...(!tree.current?[
     ['worktree-lock',tree.locked?'Unlock':'Lock','check'],['worktree-remove','Remove','close']
   ]:[])];
@@ -3734,7 +3733,10 @@ function showContextMenu(anchor, point) {
         anchor=$('left-panel').querySelector('.master-row.selected');
       }
       label=key==='worktree'?'Worktree':state.storage==='stash'?'Stash':'Shelf';
-      items=key==='worktree'?worktreeActions(currentWorktree()):storageActions();
+      items=key==='worktree'?[
+        ['worktree-folder:'+value,'Open in File Explorer','folder',!native.active],
+        ...worktreeActions(currentWorktree())
+      ]:storageActions();
       break;
     case 'project': {
       const pinned=state.pin.has(value);
@@ -4519,6 +4521,9 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
     case 'open-in-explorer':void openProjectInExplorer(value);return;
+    case 'worktree-folder':
+      if(p().native) void native.openInExplorer(p().id,value).catch(error=>toast(String(error)));
+      return;
     case 'close-project':closeProject(value);return;
     case 'pin': {
       const id=value||state.project;

@@ -1245,6 +1245,45 @@ async function run() {
       };
       let linkedId;
       if (process.platform === 'win32') {
+        const explorer = (...args) => execFileSync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File',
+          path.join(__dirname, 'explorer-folder.ps1'), ...args,
+        ], {encoding: 'utf8', windowsHide: true, timeout: 25000}).trim();
+        const projectTabs = () => evaluate('Array.from(document.querySelectorAll(".project-tab"), tab => tab.dataset.tabId)');
+        const tabsBefore = await projectTabs();
+        await waitText(byAction('worktree-lock'), 'Lock');
+        if (!interactive) {
+          await evaluate(`(() => {
+            const fetch = window.fetch;
+            window.worktreeFolderQA = {fetch, requests:[]};
+            window.fetch = (input, options) => {
+              if (!String(input).endsWith('/open_repository_folder')) return fetch.call(window,input,options);
+              window.worktreeFolderQA.requests.push(JSON.parse(options.body));
+              return Promise.resolve(new Response('null', {headers:{'content-type':'application/json','Tauri-Response':'ok'}}));
+            };
+          })()`);
+        }
+        for (const directory of [repo, linked]) {
+          await click(byAction('worktree:' + directory), 1, 0, 'right');
+          const item = '#popover ' + byAction('worktree-folder:' + directory);
+          await waitText(item, 'Open in File Explorer');
+          const existing = interactive ? explorer() : '';
+          await activate(item);
+          if (interactive) {
+            const args = ['-ExpectedFolder', directory];
+            if (existing) args.push('-ExistingWindows', existing);
+            explorer(...args);
+          }
+          assert.equal(await currentTab(), current);
+        }
+        if (!interactive) {
+          const requests = await evaluate('window.worktreeFolderQA.requests');
+          assert.deepEqual(requests, [repo, linked].map(worktree => ({id:current, worktree})));
+          await evaluate('window.fetch = window.worktreeFolderQA.fetch; delete window.worktreeFolderQA');
+        }
+        assert.deepEqual(await projectTabs(), tabsBefore);
+        console.log('PASS Worktree context menus target current and linked roots without opening project tabs');
+
         git(repo, 'config', 'extensions.worktreeConfig', 'true');
         git(linked, 'config', '--worktree', 'user.name', 'Linked QA');
         git(linked, 'config', '--worktree', 'user.email', 'linked-qa@example.invalid');
@@ -1263,10 +1302,6 @@ async function run() {
         await waitText('#log-rows', 'Desktop fixture');
         await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
 
-        const explorer = (...args) => execFileSync('powershell.exe', [
-          '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File',
-          path.join(__dirname, 'explorer-folder.ps1'), ...args,
-        ], {encoding: 'utf8', windowsHide: true, timeout: 25000}).trim();
         for (const [tab, directory] of [[linkedId, linked], [current, repo]]) {
           const item = await openFolderMenu(tab);
           assert.equal(await currentTab(), current);

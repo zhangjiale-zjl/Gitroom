@@ -154,22 +154,16 @@ async fn open_repository(app: AppHandle, path: String) -> Result<Project> {
 }
 
 #[tauri::command]
-async fn open_repository_folder(app: AppHandle, id: String) -> Result<()> {
+async fn open_repository_folder(app: AppHandle, id: String, worktree: Option<String>) -> Result<()> {
     blocking(move || {
         let workspace = app.state::<Desktop>().repos.get(&id)?;
-        let directory = &workspace.workdir;
-        if !directory.is_dir() {
-            return Err(format!(
-                "Repository folder is unavailable: {}",
-                directory.display()
-            ));
-        }
+        let directory = workspace.folder_to_open(worktree.as_deref())?;
         #[cfg(windows)]
         {
             let windows = std::env::var_os("SystemRoot").ok_or("Windows directory unavailable.")?;
             // Explorer resolves "." in the working directory, including names containing commas.
             std::process::Command::new(PathBuf::from(windows).join("explorer.exe"))
-                .current_dir(directory)
+                .current_dir(&directory)
                 .arg(".")
                 .spawn()
                 .map(|_| ())

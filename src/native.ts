@@ -66,7 +66,7 @@ export const native = {
   saveTheme: (theme: ThemeMode) => invoke<void>('save_preferences', { theme }),
   chooseFolder: () => open({ directory: true, multiple: false }),
   open: (path: string) => invoke<Project>('open_repository', { path }),
-  openInExplorer: (id: string) => invoke<void>('open_repository_folder', { id }),
+  openInExplorer: (id: string, worktree?: string) => invoke<void>('open_repository_folder', { id, worktree }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
   initialLog: (id: string, limit: number) =>
     invoke<[Snapshot, Page]>('repository_initial_log', { id, limit }),

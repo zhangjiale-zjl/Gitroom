@@ -424,6 +424,12 @@ impl Reader {
                 true
             })
             .map_err(error)?;
+        snapshot.stash = stash;
+        snapshot.worktrees = self.worktrees()?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn worktrees(&self) -> Result<Vec<Worktree>> {
         let mut worktrees: Vec<_> = self
             .git
             .worktrees()
@@ -479,9 +485,7 @@ impl Reader {
                 }
             }
         }
-        snapshot.stash = stash;
-        snapshot.worktrees = worktrees;
-        Ok(snapshot)
+        Ok(worktrees)
     }
 
     pub fn log(&self, offset: usize, limit: usize) -> Result<LogPage> {

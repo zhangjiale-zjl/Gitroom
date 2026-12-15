@@ -892,7 +892,7 @@ fn remote_deletion_checks_tracking_and_preserves_local_work_on_failure() {
 fn linked_worktrees_have_independent_workspace_ids() {
     let temporary = tempfile::tempdir().unwrap();
     let main = temporary.path().join("main");
-    let linked = temporary.path().join("linked");
+    let linked = temporary.path().join("linked worktree, 目录 & cache");
     fs::create_dir(&main).unwrap();
     initialize(&main);
     git(&main, &["commit", "--allow-empty", "-m", "Base"]);
@@ -928,6 +928,29 @@ fn linked_worktrees_have_independent_workspace_ids() {
         .worktrees
         .iter()
         .any(|tree| tree.path == left.project.path));
+
+    assert_eq!(left.folder_to_open(None).unwrap(), left.workdir);
+    assert_eq!(
+        left.folder_to_open(Some(&left.project.path)).unwrap(),
+        left.workdir
+    );
+    assert_eq!(
+        left.folder_to_open(Some(&right.project.path)).unwrap(),
+        right.workdir
+    );
+    assert_eq!(
+        right.folder_to_open(Some(&left.project.path)).unwrap(),
+        left.workdir
+    );
+    let unregistered = temporary.path().to_str().unwrap();
+    assert!(left
+        .folder_to_open(Some(unregistered))
+        .unwrap_err()
+        .contains("Worktree is no longer registered"));
+
+    fs::rename(&linked, temporary.path().join("moved worktree")).unwrap();
+    let missing = left.folder_to_open(Some(&right.project.path)).unwrap_err();
+    assert!(missing.contains("Repository folder is unavailable"), "{missing}");
 }
 
 #[test]

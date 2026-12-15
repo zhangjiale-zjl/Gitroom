@@ -141,7 +141,7 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 | 远端分支 | Checkout、New Branch from…、Checkout and Rebase onto 当前分支、Compare with 当前分支、Filter Log by 完整引用、收藏、Merge 所选引用到当前分支、Rebase 当前分支到所选引用、Delete。 |
 | All branches / 标签 | Checkout 打开本地分支选择菜单，Filter Log by 应用该行对应的范围。 |
 | Changes 和 Stashes 的文件 | 可浮窗查看 Diff 或复制仓库相对路径。Changes 根据所选分组提供 Stage file 或 Unstage file，Unstaged 文件可确认丢弃未暂存改动。 |
-| Stashes / Shelf / Worktrees | Stash 提供 Apply、Pop、Branch、Drop。Shelf 提供 Unshelve、Rename、Delete。工作树可作为项目打开，链接工作树还可锁定、解锁或移除。 |
+| Stashes / Shelf / Worktrees | Stash 提供 Apply、Pop、Branch、Drop。Shelf 提供 Unshelve、Rename、Delete。工作树可作为项目打开，桌面版提供 `Open in File Explorer` 打开对应根目录。链接工作树还可锁定、解锁或移除。 |
 | 项目 Tab | 切换到所选项目，固定或取消固定项目，打开项目选择器。打开多个项目时可关闭所选 Tab。 |
 
 从所选分支新建时，以该引用指向的提交为起点并切换到新分支。Compare with 按提交可达性显示两个分支各自独有的提交。Show Diff with Working Tree 显示分支差异涉及的文件和工作区已暂存、未暂存文件，可进入 Changes 查看工作区 Diff。
