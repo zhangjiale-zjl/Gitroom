@@ -1328,9 +1328,71 @@ async function run() {
         await act('tab:worktrees');
         await act('worktree:' + linked);
       }
-      await act('worktree-remove');
+      const worktreeRow = byAction('worktree:' + linked);
+      const requestRemoval = async () => {
+        await click(worktreeRow, 1, 0, 'right');
+        await activate('#popover ' + byAction('worktree-remove'));
+        await waitText('#dialog[open]', linked);
+      };
+      const removal = '#notifications .task-row:first-child';
+      const marker = path.join(linked, 'untracked.txt');
+      fs.writeFileSync(marker, 'preserve local changes');
+      await requestRemoval();
+      await close();
+      assert.equal(await evaluate('document.querySelectorAll("#notifications .task-row[data-status=running]").length'), 0);
+      await requestRemoval();
       await submit();
+      await waitText(removal + '[data-status=failed] .task-error', 'git worktree');
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve local changes');
+      await exists(worktreeRow);
+      fs.unlinkSync(marker);
+
+      // Hold the command before dispatch to check that the workspace is usable during removal.
+      await evaluate(`(() => {
+        const send = window.fetch;
+        const qa = window.removeQA = { requests: [] };
+        window.fetch = (url, options) => {
+          if (String(url).endsWith('/workspace_tool')) {
+            const {id,request} = JSON.parse(options.body);
+            if (request.op === 'worktreeRemove') {
+              qa.requests.push({id, path:request.path});
+              return new Promise(resolve => {
+                qa.release = () => {
+                  window.fetch = send;
+                  resolve(send.call(window,url,options));
+                };
+              });
+            }
+          }
+          return send.call(window,url,options);
+        };
+      })()`);
+      await requestRemoval();
+      await submit();
+      await waitText(removal + '[data-status=running]', linked);
+      await exists('#notifications:not([hidden]) [role=progressbar]');
+      await exists('#workspace [data-action=worktree-remove]:disabled');
+      await click('#clear-finished');
+      assert.equal(await evaluate('document.querySelectorAll("#notifications .task-row").length'), 1);
+      await click('#notifications [aria-label="Collapse notifications"]');
+      await exists('#notifications-toggle[aria-expanded=false] .task-progress');
+      await act('tab:log');
+      await exists('#log-table');
+      await act('tab:worktrees');
+      await click(worktreeRow, 1, 0, 'right');
+      await exists('#popover [data-action=worktree-remove]:disabled');
+      await menuKey('Escape', 27);
+      assert.deepEqual(await evaluate('window.removeQA.requests'), [{id:current, path:linked}]);
+      await evaluate('window.removeQA.release(); delete window.removeQA');
+      await waitText(removal + '[data-status=completed]', linked);
+      await until(() => evaluate(`!document.querySelector(${JSON.stringify(worktreeRow)})`), 'linked row removed');
       assert.ok(!fs.existsSync(linked));
+      await click('#notifications-toggle');
+      await exists('#notifications:not([hidden]) .task-row[data-status=completed]');
+      await click('#clear-finished');
+      assert.equal(await evaluate('document.querySelectorAll("#notifications .task-row").length'), 0);
+      await menuKey('Escape', 27);
+      console.log('PASS background worktree removal, dirty worktree rejection, progress, duplicate protection and history');
       if (linkedId) {
         await click(await openFolderMenu(linkedId));
         await waitText('#toast', 'Repository folder is unavailable');

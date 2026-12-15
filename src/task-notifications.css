@@ -1,0 +1,85 @@
+#notifications-toggle {
+  flex: none;
+  max-width: 30vw;
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+#notifications-toggle:hover, #notifications-toggle[aria-expanded=true] {
+  background: var(--selected);
+  color: var(--text);
+}
+#notifications-toggle.has-failure .badge {background: var(--diff-del-bg); color: var(--red)}
+#notifications-toggle .task-progress {width: 54px; flex: none}
+#notifications {
+  position: fixed;
+  z-index: 9;
+  right: 9px;
+  bottom: 31px;
+  width: min(435px, calc(100vw - 18px));
+  display: flex;
+  flex-direction: column;
+  max-height: min(390px, 66dvh);
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--raised-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+#notifications > header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px 6px 13px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#notifications .task-list {overflow: auto; overscroll-behavior: contain}
+#notifications .task-list:empty::after {
+  content: 'No recent tasks';
+  display: block;
+  color: var(--muted);
+  text-align: center;
+  padding: 24px;
+}
+.task-row {display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; font-size: 12px}
+.task-row + .task-row {border-top: 1px solid var(--line)}
+.task-body {flex: 1; min-width: 0}
+.task-heading {display: flex; align-items: baseline; gap: 8px}
+.task-state, .task-elapsed {font-size: 11px; white-space: nowrap}
+.task-state, .task-row > .icon {color: var(--graph-blue)}
+.task-row[data-status=queued] :is(.task-state, .icon) {color: var(--muted)}
+.task-elapsed {color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums}
+.task-row[data-status=completed] :is(.task-state, .icon) {color: var(--mint)}
+.task-row[data-status=failed] :is(.task-state, .icon) {color: var(--red)}
+.task-target, .task-error {overflow-wrap: anywhere; margin-top: 4px; line-height: 1.5}
+.task-target {color: var(--muted)}
+.task-target code {font-size: 11px}
+.task-error {white-space: pre-wrap; color: var(--red); margin-top: 7px; user-select: text}
+.task-body .task-progress {margin-top: 10px}
+.task-progress {
+  display: block;
+  height: 3px;
+  background: var(--selected);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.task-progress::after {
+  content: '';
+  display: block;
+  width: 38%;
+  height: 100%;
+  background: var(--graph-blue);
+  border-radius: inherit;
+  animation: task-activity 1.25s ease-in-out infinite alternate;
+}
+@keyframes task-activity {to {transform: translateX(163%)}}
+@media (prefers-reduced-motion: reduce) {.task-progress::after {animation: none}}
+@media (max-width: 780px) {
+  #notifications-toggle .task-summary {display: none}
+  #notifications-toggle .task-progress {width: 28px}
+}
+.task-announcement {position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}

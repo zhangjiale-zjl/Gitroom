@@ -44,12 +44,15 @@ export function advancedWorkspace({
     form(key, title, 'git', fields, submit, description);
   }
   const mutations = new Map();
-  async function mutate(request, origin = project()) {
+  async function enqueueMutation(origin, run) {
     const previous = mutations.get(origin.id) || Promise.resolve();
-    const next = previous.catch(() => {}).then(() => runMutation(request, origin));
+    const next = previous.catch(() => {}).then(run);
     mutations.set(origin.id, next);
     try { return await next; }
     finally { if (mutations.get(origin.id) === next) mutations.delete(origin.id); }
+  }
+  function mutate(request, origin = project()) {
+    return enqueueMutation(origin, () => runMutation(request, origin));
   }
   async function runMutation(request, origin) {
     const content = document.getElementById('dialog-body');
@@ -369,17 +372,6 @@ export function advancedWorkspace({
       );
     },
     'worktree-lock': () => mutate({ op: 'worktreeLock', path: tree().path, locked: !tree().locked }),
-    'worktree-remove': () => {
-      const path = tree().path;
-      dialog(
-        'native-worktree-remove',
-        'Remove worktree',
-        '',
-        'Remove',
-        () => mutate({ op: 'worktreeRemove', path }),
-        path,
-      );
-    },
     'worktree-prune': () =>
       dialog(
         'native-prune',
@@ -439,6 +431,12 @@ export function advancedWorkspace({
     rebaseEditor();
   }
   return {
+    removeWorktree(origin, path, onStart) {
+      return enqueueMutation(origin, () => {
+        onStart();
+        return workspaceTool(origin.id, { op: 'worktreeRemove', path });
+      });
+    },
     handle(key, value) {
       if (!Object.hasOwn(handlers, key)) return false;
       Promise.resolve()

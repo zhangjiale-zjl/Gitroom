@@ -10,6 +10,7 @@ import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
 import { chooseLogOption, readLogOptions } from './log-preferences';
 import { scheduleDesktopSave } from './desktop-session';
+import { createTaskNotifications } from './task-notifications';
 import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
@@ -18,6 +19,7 @@ const iconPaths = {
   git:'<rect x="4.5" y="4.5" width="15" height="15" rx="3" transform="rotate(45 12 12)"/><path d="m8 8 7 7m-4-4v5"/><circle cx="11" cy="17" r="1"/><circle cx="16" cy="16" r="1"/>',
   branch:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m0-4h5a7 7 0 0 0 7-6"/>',
   history:'<path d="M3 12a9 9 0 1 1 2 5.7M3 6v6h6m3-5v5l4 2"/>',
+  bell:'<path d="M18 8a6 6 0 0 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 20a2.5 2.5 0 0 0 4 0"/>',
   search:'<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
   sortGraph:'<path d="M6 4v15m-3-3 3 3 3-3m5-9v3a4 4 0 0 0 4 4h1"/><circle cx="14" cy="5" r="1.5"/><circle cx="20" cy="14" r="1.5"/>',
   eye:'<path d="M2 12s3.4-6 10-6 10 6 10 6-3.4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>',
@@ -63,6 +65,7 @@ const iconPaths = {
 };
 const icon = (name, size = '') => `<svg aria-hidden="true" class="icon ${size}" viewBox="0 0 24 24">${iconPaths[name] || iconPaths.commit}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
+const notifications = createTaskNotifications(icon, esc);
 let detachedDiff, openingDiff;
 const $ = id => detachedDiff?.document.getElementById(id) ?? document.getElementById(id);
 const workspaceNodes = selector => detachedDiff ? [...document.querySelectorAll(selector),
@@ -581,6 +584,7 @@ function renderChrome() {
     <span class="spacer"></span>${p().native?`<span class="status-item status-author" id="status-author" hidden>${icon('user','xs')}<span class="ellipsis"></span></span>`:''}
     ${consoleButton(true)}<span class="status-item"><i class="dot"></i>${p().native?'Local repository':'Sample mode'}</span>`;
   if(p().native) renderGitAuthor(p().native.author);
+  $('status').append(notifications.button);
   if(region&&focus.dataset.action) region.querySelector(`[data-action="${CSS.escape(focus.dataset.action)}"]`)?.focus({preventScroll:true});
   revealSelectedTab($('project-tabs'));
 }
@@ -2191,6 +2195,7 @@ const storageItems=()=>repo()[state.storage];
 const storageEntry=()=>storageItems().find(entry=>entry.id===state.entry)||storageItems()[0];
 const allWorktrees=()=>[{path:p().path,branch:branchName(),current:true},...repo().worktrees.filter(tree=>tree.path!==p().path)];
 const currentWorktree=()=>allWorktrees().find(item=>item.path===state.worktree)||allWorktrees()[0];
+const removingWorktrees = new Set();
 const facts=entries=>`<dl class="facts">${entries.map(([label,value])=>`<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`;
 
 function renderMaster(title,glyph,controls,list,detail) {
@@ -2216,8 +2221,9 @@ function storageActions() {
 }
 
 function worktreeActions(tree) {
-  return [['worktree-open','Open as project','folder'],...(!tree.current?[
-    ['worktree-lock',tree.locked?'Unlock':'Lock','check'],['worktree-remove','Remove','close']
+  const busy = removingWorktrees.has(tree.path);
+  return [['worktree-open','Open as project','folder',busy],...(!tree.current?[
+    ['worktree-lock',tree.locked?'Unlock':'Lock','check',busy],['worktree-remove','Remove','close',busy]
   ]:[])];
 }
 
@@ -2247,14 +2253,24 @@ function renderStorage() {
 function renderWorktrees() {
   const tree=currentWorktree();
   const list=allWorktrees().map(item=>masterRow('worktree:'+item.path,'folder',pathName(item.path),
-    item.branch+' · '+item.path,item.path===tree.path,item.current?'Current':'Linked')).join('');
+    item.branch+' · '+item.path,item.path===tree.path,
+    removingWorktrees.has(item.path)?'Removing…':item.current?'Current':'Linked')).join('');
   const controls=iconBtn('worktree-add','plus','New worktree')+btn('worktree-prune','refresh','Prune');
   const actions=worktreeActions(tree).map(([id,label,glyph])=>btn(id,glyph,label)).join('')+btn('submodules','layers','Submodules');
-  const status=tree.current?(repo().changes.length?repo().changes.length+' changed files':'Clean working tree'):tree.missing?'Directory missing':'Clean working tree';
+  const removing = removingWorktrees.has(tree.path);
+  let status = tree.current ? 'Clean working tree' : 'Available';
+  if (removing) status = 'Removing…';
+  else if (tree.missing) status = 'Directory missing';
+  else if (tree.current && repo().changes.length) status = repo().changes.length + ' changed files';
   const detail=`<div class="detail-scroll"><header class="detail-heading"><h1>${esc(pathName(tree.path))}</h1><span class="badge">${tree.current?'Current':'Linked'}</span>
     <div class="button-group">${actions}</div></header>
     ${facts([['Path',tree.path],['Branch',tree.branch],['Status',status],['Lock',tree.locked?'Locked':'Unlocked']])}</div>`;
   renderMaster('Worktrees','worktrees',controls,list,detail);
+  if (removing) {
+    for (const button of $('workspace').querySelectorAll('.detail-heading [data-action^="worktree-"]')) {
+      button.disabled = true;
+    }
+  }
 }
 
 function renderWorkspace(focusAction='') {
@@ -2291,13 +2307,11 @@ const quoted=value=>JSON.stringify(String(value));
 const gitPath=path=>/[\s"\\]/.test(path)?quoted(path):path;
 const activeSession=()=>getConsoles().sessions.find(session=>session.id===getConsoles().active);
 
-function record(command,result,exit=0) {
-  let session=activeSession();
-  if(!session) session=createConsole();
+function record(command,result,exit=0,session=activeSession()||createConsole()) {
   session.output.push({command,result,exit});
   if(session.output.length>250) session.output.shift();
   session.scrollTop=Infinity;
-  updateConsoleOutput();
+  if(state.consoleOpen&&session===activeSession()) updateConsoleOutput();
 }
 
 function publish(command,result,message) {
@@ -3541,9 +3555,54 @@ function applySaved(action, entry, name='') {
   publish(command,message,message);
 }
 
+function refreshWorktreeList() {
+  if (state.tab !== 'worktrees') return;
+  const scroll = $('left-panel')?.querySelector('.side-body')?.scrollTop;
+  renderWorkspace();
+  if (scroll) $('left-panel').querySelector('.side-body').scrollTop = scroll;
+}
+
+function removeNativeWorktree(origin, path) {
+  if (removingWorktrees.has(path)) return;
+  removingWorktrees.add(path);
+  const model = origin.native;
+  model.removals++;
+  const session = nativeSessionFor(origin);
+  const task = notifications.start('Remove worktree', origin.name, path, {queued:true, expand:true});
+  refreshWorktreeList();
+
+  function finish(error) {
+    removingWorktrees.delete(path);
+    model.removals--;
+    const affected = p() === origin || allWorktrees().some(tree => tree.path === path);
+    if (error) {
+      task.fail(error);
+    } else {
+      task.complete();
+      for (const project of projects) {
+        if (!project.native || !project.repo.worktrees.some(tree => tree.path === path)) continue;
+        const remaining = project.repo.worktrees.filter(tree => tree.path !== path);
+        project.native.snapshot.worktrees = remaining;
+        project.repo.worktrees = remaining;
+        const view = project === p() ? state : projectViews.get(project.id);
+        if (view?.worktree === path) view.worktree = '';
+      }
+    }
+    record('git worktree remove -- ' + gitPath(path), error || 'Removed ' + path, error ? 1 : 0, session);
+    if (affected) refreshWorktreeList();
+    if (!model.removals && p() === origin) void refreshNative(origin);
+  }
+
+  void advanced.removeWorktree(origin, path, task.running).then(
+    () => finish(''),
+    error => finish(String(error) || 'Worktree removal failed'),
+  );
+}
+
 function worktreeAction(action, values={}) {
   if(p().native) {
     if(action==='open') void openNative(currentWorktree().path);
+    if(action==='remove') removeNativeWorktree(p(),currentWorktree().path);
     return;
   }
   const data=repo(), tree=currentWorktree();
@@ -3561,9 +3620,19 @@ function worktreeAction(action, values={}) {
     const message=before===data.worktrees.length?'No stale worktrees':`Pruned ${before-data.worktrees.length} worktree(s)`;
     publish('git worktree prune',message,message);
   } else if(action==='remove') {
-    if(tree.locked) {gitFailure('git worktree remove '+gitPath(tree.path),'Unlock this worktree before removing it.');return;}
+    const task=notifications.start('Remove worktree',p().name,tree.path,{expand:true});
+    const command='git worktree remove '+gitPath(tree.path);
+    if(tree.locked) {
+      const reason='Unlock this worktree before removing it.';
+      task.fail(reason);
+      record(command,reason,1);
+      return;
+    }
     data.worktrees=data.worktrees.filter(item=>item!==tree);state.worktree='';
-    publish('git worktree remove '+gitPath(tree.path),'Removed '+tree.path,'Removed worktree');
+    record(command,'Removed '+tree.path);
+    task.complete();
+    saveProjects();
+    renderWorkspace();
   } else if(action==='add') {
     const {path,branch}=values;
     const command='git worktree add '+gitPath(path)+' '+gitPath(branch);
@@ -3734,7 +3803,7 @@ function showContextMenu(anchor, point) {
       }
       label=key==='worktree'?'Worktree':state.storage==='stash'?'Stash':'Shelf';
       items=key==='worktree'?[
-        ['worktree-folder:'+value,'Open in File Explorer','folder',!native.active],
+        ['worktree-folder:'+value,'Open in File Explorer','folder',!native.active||removingWorktrees.has(value)],
         ...worktreeActions(currentWorktree())
       ]:storageActions();
       break;
@@ -4518,6 +4587,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       if(native.active) void native.openSettings().catch(cause=>toast(String(cause)));
       else openSampleSettings(currentThemeMode(),historyKey,applyThemeMode);
       return;
+    case 'notifications':notifications.toggle();return;
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
     case 'open-in-explorer':void openProjectInExplorer(value);return;
@@ -4828,8 +4898,13 @@ function runAction(action,source,clickCount=0,modifiers) {
       operationDialog(key,'New worktree','worktrees',textField('Directory path','path','D:\\workspaces\\worktree')+
         selectField('Branch','branch',available),'Create worktree');return;
     }
-    case 'worktree-remove':
-      operationDialog(key,'Remove worktree','worktrees','','Remove','Remove '+currentWorktree().path+' from this project?');return;
+    case 'worktree-remove': {
+      const tree=currentWorktree();
+      if(tree.current||removingWorktrees.has(tree.path)) return;
+      operationDialog(key,'Remove worktree','worktrees',opValue('path',tree.path),'Remove',
+        'Remove this worktree and delete its directory? '+tree.path);
+      return;
+    }
     case 'submodules':
       record('git submodule status',p().id==='relay'?' 45a2d337 deps/test-fixtures (heads/main)':'(no submodules)');
       modal('Submodules','layers',p().id==='relay'?facts([['Path','deps/test-fixtures'],['Revision','45a2d337'],['Status','Initialized']]):
@@ -4921,6 +4996,13 @@ function submitOperation(form) {
   const formData=new FormData(form);
   const values=Object.fromEntries([...formData].map(([key,value])=>[key,value.trim()]));
   const id=form.dataset.operation, error=$('operation-error');
+  if(id==='worktree-remove') {
+    const tree=currentWorktree();
+    if(tree.current||tree.path!==formData.get('path')) {
+      error.textContent='This worktree is no longer selected.';
+      return;
+    }
+  }
   if(id==='branch-delete') {submitBranchDelete(form,error);return;}
   if(id==='squash-selected'||id==='drop-selected') {rewriteSelectedCommits(id,values,error);return;}
   if(id==='branch-expression') {
@@ -5131,6 +5213,7 @@ function workspaceKeydown(event) {
     if(logColumnDrag) {event.preventDefault();finishLogColumnDrag(false);return;}
     if(paneDrag) {event.preventDefault();finishPaneDrag(false);return;}
     if(activeMenu) {event.preventDefault();closeMenu(true);return;}
+    if(notifications.dismiss()) {event.preventDefault();return;}
     if(!$('diff-window').hidden&&document.fullscreenElement!==$('diff-window')&&
         (!detachedDiff||target.ownerDocument===detachedDiff.document)) {
       event.preventDefault();
@@ -5263,7 +5346,7 @@ function nativeProject(descriptor) {
   const model = {
     snapshot: {version:0,head:null,branch:null,unborn:true,branches:[],remotes:[],tags:{},changes:[],stash:[],worktrees:[]},
     rows: [], files: new Map(), diffs: new Map(), pending: new Map(), paths:new Map(), nextOffset:0,
-    more: false, fetching: false, sequence: 0, running: false, authorRequest:0, statusReady:false, loadError:'',
+    more: false, fetching: false, sequence: 0, running: false, removals:0, authorRequest:0, statusReady:false, loadError:'',
   };
   return {...descriptor, icon:'git', native:model, repo:buildRepository(model.snapshot,model.rows,model.files,model.diffs)};
 }
@@ -5319,9 +5402,9 @@ async function refreshNativeSnapshot(project,request) {
       if(request!==model.sequence) return;
     }
     const [snapshot,extra]=await Promise.all([native.status(project.id),workspaceTool(project.id,{op:'overview'})]);
+    if(request!==model.sequence) return;
     let page;
     if(nativeLogRefs(snapshot)!==nativeLogRefs(model.snapshot)) {
-      if(request!==model.sequence) return;
       const limit=Math.min(Math.max(model.nextOffset,nativePageSize),300);
       page=await native.log(project.id,snapshot.version,0,limit);
       if(request!==model.sequence) return;
@@ -5488,11 +5571,16 @@ function nativeSessionFor(project) {
   return consoles?.sessions.find(session=>session.id===consoles.active);
 }
 
+const syncLabels = {fetch:'Fetch', pull:'Pull', push:'Push'};
+
 async function performNative(action, message='', onSuccess) {
   const project=p(), model=project.native;
   if(model.running) {toast('Git is already running in this project');return false;}
   model.running=true;
   const session=nativeSessionFor(project);
+  const syncLabel = syncLabels[action.kind];
+  const task = syncLabel && notifications.start(syncLabel, project.name,
+    [action.remote, action.target || action.branch].filter(Boolean).join('/') || project.path);
   const addResult=(command,result='',exit=0)=>{
     const item={command,result,exit};
     if(session) {
@@ -5518,6 +5606,8 @@ async function performNative(action, message='', onSuccess) {
       update();
     });
     succeeded=code===0;
+    if (succeeded) task?.complete();
+    else task?.fail('Git exited with code ' + code + '. See Console for details.');
     if(succeeded) {
       onSuccess?.(project);
       if(message&&p()===project) toast(message);
@@ -5526,6 +5616,7 @@ async function performNative(action, message='', onSuccess) {
       toast(action.kind==='branchBatch'?'Some branch operations failed. See Console for details.':'Git exited with code '+code);
     }
   } catch(error) {
+    task?.fail(error);
     if(!item||commandFinished) item=addResult('Git');
     item.result+='\n'+String(error);
     item.exit=1;
@@ -5630,7 +5721,7 @@ export async function initializeWorkspace(preferences) {
       const project=p();
       if(project?.id!==id) return;
       if(configChanged) void refreshGitAuthor(project);
-      if(!project.native.running&&version>project.native.snapshot.version) void refreshNative(project);
+      if(!project.native.running&&!project.native.removals&&version>project.native.snapshot.version) void refreshNative(project);
     },toast);
     window.addEventListener('focus',()=>{
       const project=p();

@@ -10,6 +10,8 @@ for (const [source, start, end] of [
   ['directory-tree.js', '// Shared directory tree', '// End shared directory tree'],
   ['commit-graph.js', '// Shared commit graph', '// End shared commit graph'],
   ['log-preferences.js', '// Shared Log preferences', '// End shared Log preferences'],
+  ['task-notifications.css', '/* Shared task styles */', '/* End shared task styles */'],
+  ['task-notifications.js', '// Shared task notifications', '// End shared task notifications'],
   ['recent-projects.css', '/* Shared recent projects styles */', '/* End shared recent projects styles */'],
   ['recent-projects.js', '// Shared recent projects menu', '// End shared recent projects menu'],
 ]) {

@@ -28,6 +28,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 | Diff | 文件按钮显示文件名和序号，可在浮层菜单按名称和路径选择文件。Hunk 工具栏的 `↑ / ↓` 切换改动块，在文件边界单击滚到边缘、双击切换相邻文件。窄画布自动使用 Unified，支持手动选择 Split / Unified 和横向滚动。Log 嵌入 Diff 折叠为单行工具栏以释放 Commit 列表空间。浮窗可折叠为可拖动的标题栏。全屏或最大化时拖动标题栏可恢复为浮窗并继续移动。文件列表双击以浮窗 Split 打开所选文件。 |
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |
 | Worktrees | 左侧列出 Current / Linked 工作树、分支和路径，提供创建与 Prune。右侧显示路径、分支、工作区和锁定状态，提供 Open as project、Lock / Unlock、Remove 和 Submodules。 |
+| Notifications | 右下角的铃铛展开任务面板。确认 Remove 后立即返回工作区，面板显示项目、工作树目录、排队或执行状态和耗时。任务完成后可查看结果及 Git 错误。桌面版同时记录 Fetch、Pull 和 Push。面板保留本次会话最近 24 条结果，Clear finished 清空已结束的任务。 |
 | Console | 底部抽屉默认收起，支持拖动调高。每个项目在当前浏览器会话中维护独立的 Console 标签卡、输出和输入历史。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭会话，新会话复用最小可用编号。输入 `help`、`clear`、`git status`、`git branch [-a]`、`git log [--oneline]`、`git diff [--staged]` 后即时回显。UI 操作写入活跃会话，命令失败展示退出状态。 |
 | 设置与主题 | 在 Settings → Appearance & Behavior → Appearance 选择 System、Light 或 Dark。默认 System 实时跟随系统，Light 和 Dark 固定配色。桌面端在 `workspaces.json` 的 `state.theme` 保存主题。浏览器原型在 `gitroom-prototype:projects` 的 `theme` 字段保存主题，在 `gitroom-prototype:window-close` 保存 System Settings 页的示例退出偏好。 |
 | 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题选项提供配色预览、文字和原生单选状态。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
