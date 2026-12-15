@@ -1,4 +1,5 @@
-import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke as invokeTauri, isTauri } from '@tauri-apps/api/core';
+import { editor } from './vscode/bridge';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { ThemeMode } from './theme';
@@ -54,8 +55,16 @@ export type Action =
   | { kind: 'tag'; name: string; oid: string }
   | { kind: 'console'; command: string };
 
+export function invoke<T>(method: string, params: Record<string, unknown> = {}) {
+  return editor ? editor.request<T>(method, params) : invokeTauri<T>(method, params);
+}
+
 export const native = {
-  active: isTauri(),
+  active: Boolean(editor) || isTauri(),
+  embedded: Boolean(editor),
+  onOpen: editor?.onOpen,
+  openTerminal: (id: string) => invoke<void>('terminal_open', { id }),
+  copy: (value: string) => editor ? editor.request<void>('write_clipboard', { value }) : navigator.clipboard.writeText(value),
   openSettings: () => invoke<void>('open_settings'),
   pendingWindowDialog: () => invoke<WindowDialogRequest | null>('pending_window_dialog'),
   onWindowDialog: (show: (dialog: WindowDialogRequest) => void) =>
@@ -64,7 +73,7 @@ export const native = {
   answerWindowDialog: (id: number, preferences: ClosePreferences | null, keepOpen = false) =>
     invoke<void>('answer_window_dialog', { id, preferences, keepOpen }),
   saveTheme: (theme: ThemeMode) => invoke<void>('save_preferences', { theme }),
-  chooseFolder: () => open({ directory: true, multiple: false }),
+  chooseFolder: () => editor ? editor.request<string | null>('choose_folder') : open({ directory: true, multiple: false }),
   open: (path: string) => invoke<Project>('open_repository', { path }),
   openInExplorer: (id: string, worktree?: string) => invoke<void>('open_repository_folder', { id, worktree }),
   status: (id: string) => invoke<Snapshot>('repository_status', { id }),
@@ -86,11 +95,13 @@ export const native = {
   localImagePreview: (id: string, version: number, side: 'index' | 'working', path: string, rename: boolean) =>
     invoke<ArrayBuffer>('local_image_preview', { id, version, side, path, rename }),
   action: (id: string, action: Action, receive: (event: Output) => void) => {
+    if (editor) return editor.request<number>('repository_action', { id, action }, receive);
     const output = new Channel<Output>();
     output.onmessage = receive;
     return invoke<number>('repository_action', { id, action, output });
   },
   listen: (changed: (id: string, version: number, worktreeVersion: number, configChanged: boolean) => void, warning: (message: string) => void) => {
+    if (editor) return editor.listen(changed, warning);
     void listen<{ id: string; version: number; worktreeVersion: number; configChanged: boolean }>('repository-invalidated', ({ payload }) =>
       changed(payload.id, payload.version, payload.worktreeVersion, payload.configChanged));
     void listen<string>('repository-warning', ({ payload }) => warning(payload));

@@ -8,7 +8,7 @@ mod commands;
 mod desktop;
 #[cfg(feature = "desktop")]
 mod diff_window;
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "engine", test))]
 mod image_preview;
 #[cfg(test)]
 mod integration_tests;
@@ -16,6 +16,10 @@ mod repository;
 #[cfg(feature = "desktop")]
 mod terminal;
 mod tools;
+#[cfg(all(feature = "vscode", not(feature = "desktop")))]
+mod vscode;
+#[cfg(feature = "engine")]
+mod watch;
 #[cfg(any(feature = "desktop", test))]
 mod window_close;
 #[cfg(test)]
@@ -30,4 +34,6 @@ fn main() {
     }
     #[cfg(feature = "desktop")]
     desktop::run();
+    #[cfg(all(feature = "vscode", not(feature = "desktop")))]
+    vscode::run();
 }

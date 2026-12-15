@@ -836,14 +836,14 @@ fn git_command(path: &Path) -> Command {
     command
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "engine")]
 #[derive(Serialize)]
 pub struct GitAuthor {
     name: String,
     email: String,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "engine")]
 pub fn git_author(path: &Path) -> Option<GitAuthor> {
     let output = git_command(path)
         .args(["var", "GIT_AUTHOR_IDENT"])

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "engine", test))]
 use crate::image_preview::{self, LocalImageSide};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -793,7 +793,7 @@ impl Reader {
             .transpose()
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub fn local_image_preview(
         &self,
         workdir: &Path,

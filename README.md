@@ -1,6 +1,12 @@
 # Gitroom
 
-面向 Windows 的本地 Git 工作台。桌面应用沿用 [原型](Gitroom.html) 的主题、工作区和交互。产品范围见 [设计文档](docs/design.md)。
+面向 Windows 的本地 Git 工作台。桌面版和 [VS Code 扩展](vscode/README.md) 共用工作区界面与 Rust Git 引擎。可在浏览器中体验 [交互原型](Gitroom.html)。产品范围见 [设计文档](docs/design.md)。
+
+## 在 VS Code 中使用
+
+在 Windows x64 上从 VS Code 扩展面板的更多操作菜单选择 **从 VSIX 安装…**，选择 `vscode/output/` 下生成的安装包。打开受信任的本地工作区，按 `Ctrl+Shift+P` 运行 **Gitroom: Open Gitroom**。也可使用源代码管理栏的 Gitroom 按钮，或右键资源管理器内的目录选择 **Open Repository in Gitroom…**。
+
+扩展在编辑器标签页中运行，按工作区保存项目历史和布局。主题默认跟随 VS Code，可通过 `gitroom.theme` 修改。较窄的编辑器会收起 Log 右侧详情栏，可用上方的右面板按钮展开。终端由 VS Code 提供，Diff 可在编辑器内浮动和放大。
 
 ## 打开仓库
 
@@ -79,3 +85,16 @@ npm run tauri build -- --no-bundle
 设置窗口和最近项目二级菜单的交互与样式由 `src/settings-view.js`、`src/settings.css`、`src/recent-projects.js` 和 `src/recent-projects.css` 维护。目录树和提交图分别由 `src/directory-tree.js` 和 `src/commit-graph.js` 维护。`npm run build` 会将这些模块同步到单文件原型 `Gitroom.html`。
 
 前端源码位于 `src`。Rust 仓库管理、读取、Git 写操作、文件监听与类型化 IPC 位于 `src-tauri/src`。桌面配置和项目历史保存在当前用户的应用数据目录。
+
+### 构建和验证 VS Code 扩展
+
+在 Windows x64 上使用 Node.js 22.12 以上版本、Rust MSVC 工具链、Windows SDK 和 Git for Windows。验证需要本地 VS Code 及可通过 PATH 调用的 `code.cmd`。从仓库根目录运行以下命令。
+
+```powershell
+npm ci
+npm ci --prefix vscode --ignore-scripts
+npm run vscode:package
+npm run vscode:test
+```
+
+打包命令将 VSIX 写入 `vscode/output/`。集成测试在独立 Windows 桌面创建临时配置和扩展目录，安装生成的 VSIX，使用临时 Git 仓库和本地裸仓库验证真实的编辑器操作。

@@ -7,7 +7,9 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "prebuild": "node scripts/sync-prototype-settings.mjs",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "vscode:package": "node scripts/build-vscode.mjs",
+    "vscode:test": "node tests/vscode/desktop.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

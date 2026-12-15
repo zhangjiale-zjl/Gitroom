@@ -31,6 +31,7 @@ function RepositoryLauncher({ session, onOpen }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const opening = useRef(false);
+  useEffect(() => native.onOpen?.(directory => void openRepository(directory)), [session]);
   const recent = session.age.flatMap(id => session.nativeProjects.filter(project => project.id === id));
 
   async function openRepository(input?: string) {
@@ -89,7 +90,7 @@ function Desktop() {
       const saved = await native.load();
       const next = restoreDesktopSession(saved);
       applyThemeMode(next.theme);
-      if (saved && JSON.stringify(saved) !== JSON.stringify(next)) await native.save(next);
+      if (saved && (native.embedded || JSON.stringify(saved) !== JSON.stringify(next))) await native.save(next);
       setSession(next);
     }
     void restore().catch(cause => setError(String(cause)));
@@ -100,7 +101,7 @@ function Desktop() {
     {session && (session.project
       ? <Workspace session={session} />
       : <RepositoryLauncher session={session} onOpen={setSession} />)}
-    {(session || error) && <WindowDialogs />}
+    {!native.embedded && (session || error) && <WindowDialogs />}
   </>;
 }
 

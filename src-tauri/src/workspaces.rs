@@ -2,7 +2,7 @@ use crate::{
     commands::{self, Action, Event},
     repository::{Entry, File, LogPage, Reader, Result, StatusSnapshot},
 };
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "engine", test))]
 use crate::image_preview::LocalImageSide;
 use serde::Serialize;
 use std::{
@@ -53,7 +53,7 @@ impl Workspace {
         self.worktree_version.load(Ordering::Acquire)
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub fn branch_state(&self, previous: u64) -> Result<(StatusSnapshot, bool)> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
@@ -63,7 +63,7 @@ impl Workspace {
         Ok((snapshot, reuse_local))
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub(crate) fn folder_to_open(&self, worktree: Option<&str>) -> Result<PathBuf> {
         use std::path::Path;
 
@@ -104,7 +104,7 @@ impl Workspace {
         self.read(version, |reader| reader.log(version, offset, limit))
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub fn initial_log(&self, limit: usize) -> Result<(StatusSnapshot, LogPage)> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
@@ -113,7 +113,7 @@ impl Workspace {
         Ok((snapshot, page))
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "engine")]
     pub fn tracked_paths(&self) -> Result<Vec<String>> {
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         self.reader
@@ -122,7 +122,7 @@ impl Workspace {
             .tracked_paths()
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "engine")]
     pub fn path_history(&self, path: &str, revisions: &[String]) -> Result<Vec<String>> {
         commands::validate_path(path)?;
         self.read_history(|reader| reader.path_history(path, revisions))
@@ -161,7 +161,7 @@ impl Workspace {
         self.read(version, |reader| reader.diff(side, revision, path))
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub fn revision_image_preview(&self, revision: &str, path: &str, stash: bool) -> Result<Vec<u8>> {
         commands::validate_path(path)?;
         // Commit objects are immutable and can be read independently of working-tree status.
@@ -169,7 +169,7 @@ impl Workspace {
         crate::image_preview::revision_preview(&git, revision, path, stash)
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "engine", test))]
     pub fn local_image_preview(
         &self,
         version: u64,
@@ -294,7 +294,7 @@ impl Workspaces {
             .ok_or_else(|| "Open this repository first.".into())
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "engine")]
     pub fn all(&self) -> Vec<Arc<Workspace>> {
         self.entries
             .lock()

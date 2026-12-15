@@ -8,10 +8,13 @@ tauri-build = { version = "2", optional = true }
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:notify"]
+engine = ["dep:notify"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "engine"]
+vscode = ["engine", "dep:base64"]
 custom-protocol = ["desktop", "tauri/custom-protocol"]
 
 [dependencies]
+base64 = { version = "0.23", optional = true }
 portable-pty = "0.9"
 tempfile = "3"
 git2 = { version = "0.20", default-features = false }

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './native';
 import { directoryOptions, directorySections } from './directory-tree';
 
 export const workspaceTool = (id, request) => invoke('workspace_tool', { id, request });

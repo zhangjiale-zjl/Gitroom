@@ -224,7 +224,7 @@ function newProjectView(project) {
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
     selectedBranchNode:'branch:all', selectedBranchRefs:[], branchSelectionAnchor:'',
     diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
-    logScroll:{top:0,left:0}, hideLeft:false, hideRight:false, compactPanel:'',
+    logScroll:{top:0,left:0}, hideLeft:false, hideRight:null, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
     logOptions:newLogViewOptions(project)
   };
@@ -549,9 +549,11 @@ const glyphForRef = variant => ({head:'branch',remote:'cloud',branch:'branch',ta
 const renderRef = ([variant,label]) => `<span class="ref ${variant}" title="${esc(label)}">${icon(glyphForRef(variant),'xs')}<span>${esc(label)}</span></span>`;
 
 const compact = () => matchMedia('(max-width: 480px)').matches;
+const narrowEditor = () => native.embedded && matchMedia('(max-width: 930px)').matches;
 const masterView = () => state.tab==='stash'||state.tab==='worktrees';
 const leftVisible = () => compact()?state.compactPanel==='left':!state.hideLeft;
-const rightVisible = () => !masterView()&&(compact()?state.compactPanel==='right':!state.hideRight);
+const rightVisible = () => !masterView()&&(compact()?state.compactPanel==='right':
+  !(state.hideRight??(state.tab==='log'&&narrowEditor())));
 const toggleAttrs = (name,on,controls) => `aria-label="${name}" title="${name}" aria-expanded="${on}" aria-controls="${controls}"`;
 const disclosure = (id,glyph,label,on,controls,extra='') =>
   `<button type="button" class="icon-btn ${on?'active':''} ${extra}" data-action="${id}" ${toggleAttrs(label,on,controls)}>${icon(glyph,'sm')}</button>`;
@@ -2017,7 +2019,7 @@ function openDiffWindow(forceSplit=false, focus=true) {
   const offsets=diffScrollOffsets();
   if(panel.hidden) diffReturnFocus=document.activeElement;
   if(forceSplit) diffFloatingMode='side';
-  if (native.active) {
+  if (native.active && !native.embedded) {
     if (!detachedDiff) return openDesktopDiff(offsets,focus);
     renderDiff(offsets);
     if (focus) void detachedDiff.handle.setFocus().catch(error => toast(String(error)));
@@ -4489,7 +4491,7 @@ function togglePanel(side,focusAction='') {
   rememberLogScroll();
   if(compact()) state.compactPanel=state.compactPanel===side?'':side;
   else if(side==='left') state.hideLeft=!state.hideLeft;
-  else state.hideRight=!state.hideRight;
+  else state.hideRight=rightVisible();
   renderChrome();renderWorkspace(focusAction);
 }
 
@@ -4601,7 +4603,7 @@ function selectCommit(hash, scroll=false, modifiers={}) {
 
 async function copyText(value,label,field) {
   if(!value) {toast('Nothing to copy');return;}
-  try {await navigator.clipboard.writeText(value);toast(label+' copied');}
+  try {await native.copy(value);toast(label+' copied');}
   catch {
     if(field) {field.focus();field.select();return;}
     modal(label,'copy',`<label class="dialog-label">Copy text<textarea id="copy-field" readonly>${esc(value)}</textarea></label>`);$('copy-field').select();
@@ -4971,6 +4973,10 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'console-toggle':toggleConsole();return;
     case 'terminal-new': {
       const origin=p();if(!origin.native)return;
+      if(import.meta.env.MODE==='vscode') {
+        void native.openTerminal(origin.id).catch(error=>toast(String(error)));
+        return;
+      }
       void import('./interactive-terminal').then(({InteractiveTerminal})=>{if(p()!==origin)return;const session=createConsole();session.terminal=new InteractiveTerminal(origin.id);renderConsole();}).catch(error=>toast(String(error)));
       return;
     }
@@ -5382,10 +5388,10 @@ function syncDiffWindowViewport() {
   else setDiffWindowBounds(diffWindowBounds);
 }
 
-let compactLayout=compact();
+let compactLayout=compact(), narrowLayout=narrowEditor();
 window.addEventListener('resize',()=>{
-  if(compactLayout!==compact()) {
-    compactLayout=compact();state.compactPanel='';
+  if(compactLayout!==compact()||narrowLayout!==narrowEditor()) {
+    compactLayout=compact();narrowLayout=narrowEditor();state.compactPanel='';
     rememberLogScroll();renderChrome();renderWorkspace();
   }
   applyPaneLayout();
@@ -5840,6 +5846,7 @@ export async function initializeWorkspace(preferences) {
   renderChrome();
   renderWorkspace();
   if(native.active) {
+    native.onOpen?.(path=>void openNative(path));
     native.listen((id,version,worktreeVersion,configChanged)=>{
       const project=p();
       if(project?.id!==id) return;

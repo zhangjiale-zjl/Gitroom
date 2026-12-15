@@ -1,0 +1,35 @@
+body[class*="vscode-"] {
+  padding: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--vscode-font-family, system-ui);
+}
+body[class*="vscode-"] #root {
+  --mono: var(--vscode-editor-font-family, Consolas, monospace);
+  --focus: var(--vscode-focusBorder, #3574d6);
+}
+body[class*="vscode-"] .topbar {flex-basis: 39px; padding-inline: 9px}
+body[class*="vscode-"] .navigation {min-height: 32px}
+body[class*="vscode-"] :is(.tree-row, .file-row, .ref, .statusbar, .code-top, .diff-bar) code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.hash-line code {overflow-wrap: anywhere; min-width: 0; max-width: 100%}
+.hash-line button {max-width: 100%; white-space: normal}
+.commit-detail .detail-ref {overflow-wrap: anywhere}
+.statusbar #status-author {max-width: 40%; flex-shrink: 0}
+.console-toggle kbd {display: none}
+.code-row pre {background: transparent; padding: 0; border: 0; margin: 0}
+@media (max-width: 850px) {
+  .topbar .sync-actions .label {display: none}
+  .topbar .branch-quick {max-width: 142px}
+  #status-repo {min-width: 0}
+  .statusbar .status-item:has(.dot) {display: none}
+  .tabs .tab {padding-inline: 8px}
+}
+@media (max-width: 630px) {
+  .topbar .brand-name {display: none}
+  .topbar .branch-quick {max-width: 112px}
+}

@@ -2181,6 +2181,7 @@ async function run() {
       await waitText('#notifications .task-row[data-status=completed]', 'Switch branch');
       await activate(actionSelector('tab:changes'));
       await waitText('#left-panel', 'edited-during-switch.txt');
+      await waitText('#diff-dock', 'external edit');
       fs.unlinkSync(external);
       await until(() => evaluate('!document.querySelector("#left-panel").textContent.includes("edited-during-switch.txt")'),
         'watcher updates Changes after checkout');

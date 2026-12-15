@@ -1,0 +1,107 @@
+{
+  "name": "gitroom",
+  "displayName": "Gitroom",
+  "description": "Browse Git history, review diffs, manage branches, commit changes and work with stashes and worktrees in one editor.",
+  "version": "0.1.0",
+  "publisher": "zhangjiale-zjl",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhangjiale-zjl/Gitroom.git",
+    "directory": "vscode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "keywords": [
+    "git",
+    "history",
+    "diff",
+    "worktree",
+    "branches"
+  ],
+  "icon": "dist/gitroom.png",
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "gitroom.open",
+        "category": "Gitroom",
+        "title": "Open Gitroom",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "gitroom.openRepository",
+        "category": "Gitroom",
+        "title": "Open Repository in Gitroom…",
+        "icon": "$(repo)"
+      }
+    ],
+    "menus": {
+      "scm/title": [
+        {
+          "command": "gitroom.open",
+          "when": "scmProvider == git && isWorkspaceTrusted",
+          "group": "navigation@8"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "gitroom.openRepository",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "navigation@5"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Gitroom",
+      "properties": {
+        "gitroom.theme": {
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ],
+          "enumDescriptions": [
+            "Follow the active VS Code color theme.",
+            "Use the light Gitroom theme.",
+            "Use the dark Gitroom theme."
+          ],
+          "default": "system",
+          "description": "Appearance of the Gitroom editor."
+        }
+      }
+    }
+  },
+  "files": [
+    "dist/extension.js",
+    "dist/engine.js",
+    "dist/gitroom-engine.exe",
+    "dist/gitroom.png",
+    "dist/media/**"
+  ],
+  "scripts": {
+    "compile": "tsc -p .",
+    "package": "vsce package --target win32-x64 --no-dependencies --skip-license --out output/"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "~5.9.0"
+  }
+}

@@ -45,7 +45,7 @@ function WindowControls() {
 }
 
 export function Titlebar({ projects }: { projects: boolean }) {
-  return <header className="topbar" data-tauri-drag-region={native.active ? 'deep' : undefined}>
+  return <header className="topbar" data-tauri-drag-region={native.active && !native.embedded ? 'deep' : undefined}>
     {projects ? <>
       <button type="button" className="brand" data-action="brand" aria-label="Gitroom · Current project options"
         aria-haspopup="menu" aria-expanded="false" aria-controls="popover">
@@ -59,6 +59,6 @@ export function Titlebar({ projects }: { projects: boolean }) {
       </div>
       <div className="top-actions" id="top-actions" aria-label="Repository actions" />
     </> : <span className="launcher-window-title">Gitroom</span>}
-    {native.active && <WindowControls />}
+    {native.active && !native.embedded && <WindowControls />}
   </header>;
 }
