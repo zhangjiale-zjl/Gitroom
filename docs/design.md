@@ -20,7 +20,7 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 
 | 区域 | 当前原型行为 |
 | --- | --- |
-| 顶栏 · 项目 | Gitroom 品牌菜单提供目录登记、历史、收藏和 Settings… 入口。单击项目标签卡可切换项目。桌面版在任一标签的右键菜单提供 `Open in File Explorer`，按该标签的工作树根目录打开文件资源管理器。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭项目。最后一个项目标签卡始终保留。徽标统计含未提交改动的文件数。加号打开可搜索的历史项目和登记入口。 |
+| 顶栏 · 项目 | Gitroom 品牌菜单提供目录登记、历史、收藏和 Settings… 入口。单击标签切换项目，拖动标签或聚焦后按 `Shift + ← / →` 调整顺序。标签栏两端支持自动滚动，`Esc` 或拖离标签栏松手取消排序。顺序保存在会话的 `open` 列表中，当前项目和最近访问顺序独立保存。右键 `Open in File Explorer` 打开工作树根目录。关闭按钮和鼠标中键可关闭项目，最后一个标签始终保留。徽标显示未提交改动的文件数，加号打开项目选择器。 |
 | 顶栏 · Git | 分支胶囊显示当前分支与 Ahead/Behind，Detached HEAD 时显示 `detached <hash>`。分支菜单可 Checkout 或新建并切换。Fetch 刷新示例远端引用，Pull 集成示例入站提交并清零 Behind，Push 回显推送结果并清零 Ahead。Pull 和 Push 需要当前分支。同步操作使用当前分支的上游，默认选择 `origin` 或首个已配置的远端。 |
 | 导航和状态栏 | 一级视图为 Log、Changes、Stashes、Worktrees。Changes 显示变更文件数。导航右端提供适用的左右栏开关和 Console 开关。状态栏常驻仓库路径、Console 入口和 Sample mode，路径提示包含当前 HEAD。Detached HEAD 时额外显示 `detached <hash>`。桌面状态栏在 Console 左侧显示当前工作树有效的 Git 提交作者和邮箱，切换项目或修改仓库配置后更新。 |
 | Log | 左侧 Branches 按引用类型和目录显示分支和入站、出站计数，竖向工具条作用于所选树节点。中间提供 `Text or hash` 搜索、分支及范围筛选、作者、日期和路径筛选，支持日期或拓扑排序、合并筛选和线性折叠。右侧 Inspector 上方是 Changed files，下方是 Commit details。单击文件展开底部 Diff。 |

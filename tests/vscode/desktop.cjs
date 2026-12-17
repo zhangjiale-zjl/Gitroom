@@ -285,12 +285,31 @@ async function run() {
   await click('.project-tab:not(.current) .project-tab-select');
   await waitText('#log-rows','Fixture sample 中文');
   await until(()=>fs.existsSync(path.join(base,'switched')),'project selection');
+  const beforeDrag = await evaluate('Array.from(document.querySelectorAll(".project-tab"), tab => tab.dataset.tabId)');
+  const afterDrag = await evaluate(`(() => {
+    const [first, second] = document.querySelectorAll('.project-tab-select');
+    const dispatch = (type, target) => {
+      const { left, top, width, height } = target.getBoundingClientRect();
+      first.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, isPrimary: true, pointerId: 1, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+        clientX: left + width / 2, clientY: top + height / 2,
+      }));
+    };
+    dispatch('pointerdown', first);
+    dispatch('pointermove', second);
+    dispatch('pointerup', second);
+    return Array.from(document.querySelectorAll('.project-tab'), tab => tab.dataset.tabId);
+  })()`);
+  assert.deepEqual(afterDrag, [...beforeDrag].reverse());
+  assert.equal(await evaluate('document.querySelector(".project-tab.current").dataset.tabId'), beforeDrag.at(-1));
   await delay(saveDelay);
   fs.writeFileSync(path.join(base,'reopen'),'');
   await until(()=>fs.existsSync(path.join(base,'reopened')),'editor reopened');
   const restored = await editor(getTargets, view.id);
   await restored.waitText('#log-rows','Fixture sample 中文');
   assert.equal(await restored.evaluate('document.querySelectorAll(".project-tab").length'), projectCount);
+  assert.deepEqual(await restored.evaluate('Array.from(document.querySelectorAll(".project-tab"), tab => tab.dataset.tabId)'), afterDrag);
+  console.log('PASS reordered project tabs retain their order and active repository after reopening the editor');
   console.log('PASS Stashes, Worktrees, multi-project commands, switching and persisted editor session');
   await restored.click('#view-tools '+action('console-toggle'));
   await restored.click(action('terminal-new'));

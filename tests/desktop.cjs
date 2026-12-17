@@ -1298,9 +1298,42 @@ async function run() {
           const saved = readPrefs();
           return saved.project === current && saved.open.includes(linkedId);
         }, 'both project tabs saved');
+        const tabOrder = await projectTabs();
+        const recent = readPrefs().age;
+        const dragTab = async (id, target, cancel = false) => {
+          const [x, y] = await pointerPosition('#project-' + id);
+          const [endX, endY] = await pointerPosition(target);
+          await movePointer(x, y);
+          await call('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', buttons:1, clickCount:1});
+          await movePointer(endX, endY, 1);
+          assert.ok(await evaluate('!!document.querySelector("#project-tabs.is-sorting .is-dragged")'));
+          if (cancel) {
+            for (const type of ['keyDown','keyUp']) {
+              await call('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape'});
+            }
+          }
+          await call('Input.dispatchMouseEvent', {
+            type:'mouseReleased', x:endX, y:endY, button:'left', buttons:0, clickCount:1,
+          });
+          assert.equal(await currentTab(), current);
+        };
+        const reordered = [linkedId, ...tabOrder.filter(id => id !== linkedId)];
+        await dragTab(linkedId, '#project-' + tabOrder[0], true);
+        assert.deepEqual(await projectTabs(), tabOrder);
+        await dragTab(linkedId, '#project-' + tabOrder[0]);
+        assert.deepEqual(await projectTabs(), reordered);
+        await dragTab(linkedId, byAction('close-project:' + current));
+        assert.deepEqual(await projectTabs(), tabOrder);
+        await dragTab(linkedId, '#project-' + tabOrder[0]);
+        await until(() => JSON.stringify(readPrefs().open) === JSON.stringify(reordered), 'project tab order saved');
+        assert.deepEqual(readPrefs().age, recent);
+        assert.equal(readPrefs().project, current);
         await reload();
         await waitText('#log-rows', 'Desktop fixture');
         await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
+        assert.deepEqual(await projectTabs(), reordered);
+        assert.equal(await currentTab(), current);
+        console.log('PASS project tab drag in both directions, Escape, close target, preserved active project and saved order');
 
         for (const [tab, directory] of [[linkedId, linked], [current, repo]]) {
           const item = await openFolderMenu(tab);

@@ -9,6 +9,7 @@ import workspace from './workspace.html?raw';
 import './workspace.css';
 import './settings.css';
 import './recent-projects.css';
+import './project-tabs.css';
 import './task-notifications.css';
 
 function Workspace({ session }: { session?: DesktopSession }) {

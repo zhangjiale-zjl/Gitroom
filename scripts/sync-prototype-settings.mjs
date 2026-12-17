@@ -14,6 +14,8 @@ for (const [source, start, end] of [
   ['task-notifications.js', '// Shared task notifications', '// End shared task notifications'],
   ['recent-projects.css', '/* Shared recent projects styles */', '/* End shared recent projects styles */'],
   ['recent-projects.js', '// Shared recent projects menu', '// End shared recent projects menu'],
+  ['project-tabs.css', '/* Shared project tab styles */', '/* End shared project tab styles */'],
+  ['project-tabs.js', '// Shared project tabs', '// End shared project tabs'],
 ]) {
   const from = html.indexOf(start), to = html.indexOf(end, from);
   if (from < 0 || to < 0) throw new Error('Missing standalone section for ' + source);

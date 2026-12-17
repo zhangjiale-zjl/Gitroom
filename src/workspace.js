@@ -5,6 +5,7 @@ import { openDetachedDiff } from './detached-diff';
 import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
+import { createProjectTabs } from './project-tabs';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
@@ -558,6 +559,8 @@ const toggleAttrs = (name,on,controls) => `aria-label="${name}" title="${name}" 
 const disclosure = (id,glyph,label,on,controls,extra='') =>
   `<button type="button" class="icon-btn ${on?'active':''} ${extra}" data-action="${id}" ${toggleAttrs(label,on,controls)}>${icon(glyph,'sm')}</button>`;
 
+const projectTabs = createProjectTabs($('project-tabs'), {state, projects, icon, iconBtn, esc, closeMenu, saveProjects});
+
 function renderChrome() {
   const focus=document.activeElement;
   const regions=['project-tabs','top-actions','tabs','view-tools','status'].map($);
@@ -568,17 +571,7 @@ function renderChrome() {
   $('brand-icon').innerHTML=icon('logo','sm');
   $('brand-menu-indicator').innerHTML=icon('chevron','xs');
   $('project-add').innerHTML=icon('plus','sm');
-  $('project-tabs').innerHTML=state.openProjects.map(id=>{
-    const project=projects.find(item=>item.id===id);
-    const current=id===state.project;
-    const count=project.repo.changes.length;
-    return `<div class="project-tab ${current?'current':''}" data-tab-id="${id}">
-      <button type="button" class="project-tab-select" role="tab" id="project-${id}" aria-selected="${current}"
-        aria-controls="workspace" tabindex="${current?0:-1}" data-action="project:${id}" title="${esc(project.path)}">
-        ${icon(project.icon,'sm')}<span class="ellipsis">${esc(project.name)}</span>${count?`<span class="badge" aria-label="${count} changed files">${count}</span>`:''}
-      </button>${state.openProjects.length>1?iconBtn('close-project:'+id,'close','Close '+project.name):''}
-    </div>`;
-  }).join('');
+  projectTabs.render();
   const consoleButton=(status=false)=>`<button type="button" class="${status?'':'btn console-toggle '+(state.consoleOpen?'active':'')}" data-action="console-toggle" ${toggleAttrs('Console (Ctrl+~)',state.consoleOpen,'console-drawer')}>${icon('console','sm')}<span class="label">Console</span>${status?'':'<kbd>Ctrl+~</kbd>'}</button>`;
   $('top-actions').innerHTML=`<button type="button" class="btn branch-quick" data-action="quick-branches" aria-haspopup="menu" aria-expanded="false" aria-controls="popover" title="${esc(branchName())}${statusReady?` · Ahead ${ahead} · Behind ${behind}`:''}">
     ${icon('branch','sm')}<span class="label">${esc(branchName())}</span>${delta(ahead,'ahead','↑')}${delta(behind,'behind','↓')}${icon('chevron','xs')}</button>
@@ -597,7 +590,7 @@ function renderChrome() {
   if(p().native) renderGitAuthor(p().native.author);
   $('status').append(notifications.button);
   if(region&&focus.dataset.action) region.querySelector(`[data-action="${CSS.escape(focus.dataset.action)}"]`)?.focus({preventScroll:true});
-  revealSelectedTab($('project-tabs'));
+  if (!projectTabs.dragging) revealSelectedTab($('project-tabs'));
 }
 
 function renderGitAuthor(author) {

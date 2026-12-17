@@ -1,0 +1,24 @@
+.project-tabs {position: relative; isolation: isolate; overflow-y: hidden; overflow-anchor: none}
+.project-tab-select {touch-action: none; user-select: none; cursor: default}
+.project-tabs.is-sorting {cursor: default}
+.project-tabs.is-sorting::before {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  left: var(--slot-left);
+  width: var(--slot-width);
+  border-radius: 5px;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--focus);
+  pointer-events: none;
+}
+.project-tabs.is-sorting .project-tab {cursor: default; pointer-events: none}
+.project-tabs .project-tab.is-dragged {
+  z-index: 1;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 1px 5px var(--raised-line), inset 0 0 0 1px var(--raised-line);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .project-tabs.is-sorting .project-tab:not(.is-dragged) {transition: transform 120ms ease-out}
+}
