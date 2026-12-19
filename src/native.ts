@@ -22,7 +22,7 @@ export type Snapshot = {
   }[];
   stash: Stash[]; worktrees: Worktree[];
 };
-export type Commit = { oid: string; message: string; body: string; author: string; authored: number; committed: number; parents: string[] };
+export type Commit = { oid: string; message: string; body: string; author: string; authorEmail: string; authored: number; committed: number; parents: string[] };
 type Page = { rows: Commit[]; more: boolean; nextOffset: number };
 export type Output = { stream: 'command' | 'stdout' | 'stderr' | 'exit'; text: string; exit: number | null };
 export type ClosePreferences = { action: 'background' | 'quit'; remember: boolean };

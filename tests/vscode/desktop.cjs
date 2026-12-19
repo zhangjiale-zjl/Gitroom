@@ -185,7 +185,8 @@ async function run() {
   await waitText('#log-rows', 'Fixture primary');
   await waitText('#diff-dock', 'first line');
   await waitText('#tab-changes .badge','0');
-  console.log('PASS Log shows workspace history and text Diff');
+  await until(()=>evaluate('!!document.querySelector("#log-rows .commit-row.my-commit")'), 'own commits use the workspace author');
+  console.log('PASS Log shows workspace history, own commit highlighting and text Diff');
   await click('.branch-quick');
   await click('#popover .menu-directory[title=feature]');
   await click('#popover '+action('checkout:feature/probe'));

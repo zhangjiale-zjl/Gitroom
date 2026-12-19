@@ -200,7 +200,7 @@ button.active, button[aria-expanded=true][aria-haspopup], button[aria-pressed=tr
 .filters .pill-btn[data-action="filter:branch"].on {max-width: min(100%,220px)}
 .filters .pill-btn.on {background: var(--selected); color: var(--active-text)}
 .log {flex: 1}
-.log-table {--graph-width: 67px; --log-message-min: 135px; flex: 1; min-height: 0; overflow: auto; scroll-padding: 27px 0 0 var(--graph-width)}
+.log-table {overflow-anchor: none; --graph-width: 67px; --log-message-min: 135px; flex: 1; min-height: 0; overflow: auto; scroll-padding: 27px 0 0 var(--graph-width)}
 .log-cols {display: grid; width: var(--log-table-width); grid-template-columns: var(--graph-width) var(--log-column-tracks)}
 .table-head {height: 27px; position: sticky; top: 0; z-index: 3; background: var(--panel); color: var(--quiet); font-size: 10px; font-weight: 650; letter-spacing: .055em; text-transform: uppercase}
 .log-graph-cell {position: sticky; left: 0; z-index: 1; min-width: 0; background: inherit}
@@ -525,3 +525,8 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
   .master-workspace > .side {width: min(245px,85vw)}
   .workspace > .pane-splitter {display: none}
 }
+
+gitroom-change-list {display: block; position: relative}
+gitroom-change-list > div {position: absolute; inset-inline: 0}
+gitroom-change-list :is(.file-row,.file-directory) {height: var(--change-row-height)}
+.changes-workspace .side-body {overflow-anchor: none}

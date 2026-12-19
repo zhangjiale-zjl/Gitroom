@@ -6,6 +6,7 @@ import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
 import { createProjectTabs } from './project-tabs';
+import { ChangeList } from './change-list';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
@@ -1127,17 +1128,53 @@ function setCommitSelection(hash='',hashes=hash?[hash]:[],anchor=hash) {
   state.file='';
 }
 
+function ownCommit(row) {
+  const model=p().native;
+  if(!model) return row.author==='Maya Chen'||row.author==='You';
+  const email=model.author?.email.trim();
+  return Boolean(email && row.authorEmail?.trim().toLowerCase()===email.toLowerCase());
+}
+
+// Selection and author changes only affect the buttons currently on screen.
+function refreshVisibleCommits(view) {
+  for(const button of $('log-rows').querySelectorAll('[data-action^="commit:"]')) {
+    const hash=button.dataset.action.slice('commit:'.length);
+    const selected=view.selection.has(hash);
+    if(button.classList.contains('selected')!==selected) {
+      button.classList.toggle('selected',selected);
+      button.setAttribute('aria-pressed',String(selected));
+    }
+    const row=view.rows[view.indices.get(hash)];
+    button.classList.toggle('my-commit',state.logOptions.highlight.mine&&ownCommit(row));
+  }
+}
+
 const logRowHeight=29;
+const logOverscan=12;
 function renderLogWindow(table) {
   const view=table.nativeRows;
   if(!view) return;
   const page=Math.ceil(table.clientHeight/logRowHeight);
-  const start=Math.min(Math.max(0,view.count-page),Math.max(0,Math.floor(table.scrollTop/logRowHeight)-12));
-  const end=Math.min(view.count,start+page+25);
-  if(view.start===start&&view.end===end) return;
+  const start=Math.min(Math.max(0,view.count-page),Math.max(0,Math.floor(table.scrollTop/logRowHeight)-logOverscan));
+  const end=Math.min(view.count,start+page+logOverscan*2+1);
+  const previousStart=view.start, previousEnd=view.end;
+  if(previousStart===start&&previousEnd===end) return;
   view.start=start;view.end=end;
-  $('log-rows').innerHTML='<div aria-hidden="true" style="height:'+(start*logRowHeight)+'px"></div>'+
-    view.render(start,end)+'<div aria-hidden="true" style="height:'+((view.count-end)*logRowHeight)+'px"></div>';
+  const list=$('log-rows');
+  const above=start*logRowHeight, below=(view.count-end)*logRowHeight;
+  if(previousStart===undefined||start>=previousEnd||end<=previousStart) {
+    list.innerHTML='<div aria-hidden="true" style="height:'+above+'px"></div>'+
+      view.render(start,end)+'<div aria-hidden="true" style="height:'+below+'px"></div>';
+    return;
+  }
+  // Keep overlapping rows (and focus) intact as the viewport moves.
+  const top=list.firstElementChild, bottom=list.lastElementChild;
+  for(let i=previousStart;i<start;i++) top.nextElementSibling.remove();
+  for(let i=previousEnd;i>end;i--) bottom.previousElementSibling.remove();
+  if(start<previousStart) top.insertAdjacentHTML('afterend',view.render(start,previousStart));
+  if(end>previousEnd) bottom.insertAdjacentHTML('beforebegin',view.render(previousEnd,end));
+  top.style.height=above+'px';
+  bottom.style.height=below+'px';
 }
 function revealNativeLogRow(hash) {
   const table=$('log-table'), view=table?.nativeRows;
@@ -1187,13 +1224,13 @@ function renderRows() {
       const dimmed=(highlight.merges&&isLogMerge(row))||(highlight.unpicked&&!isCurrent);
       const classes=[
         isSelected?'selected':'',highlight.current&&isCurrent?'branch-highlight':'',
-        highlight.mine&&row.author==='Maya Chen'?'my-commit':'',dimmed?'muted-commit':''
+        highlight.mine&&ownCommit(row)?'my-commit':'',dimmed?'muted-commit':''
       ].join(' ');
       return `<button type="button" class="commit-row log-cols ${classes}" data-action="commit:${row.hash}" aria-pressed="${isSelected}" title="${esc(row.message)} · ${row.hash}">${diagram}${columns.map(id=>renderLogCell(row,id)).join('')}</button>`;
     }).join('');
   };
   if(rows.length&&model) {
-    table.nativeRows={render,count:rows.length,indices:new Map(rows.map((row,index)=>[row.hash,index]))};
+    table.nativeRows={rows,selection,render,count:rows.length,indices:new Map(rows.map((row,index)=>[row.hash,index]))};
     renderLogWindow(table);
   } else {
     table.nativeRows=null;
@@ -1405,6 +1442,12 @@ function handlePaneKey(event) {
 
 const fileDirectoryPaths=files=>directoryPaths(files,entry=>entry.item[1]);
 
+function fileDirectoryRow(directoryAction,{name,path,depth,expanded,totals}) {
+  return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(path)}"
+    style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(path)}">
+    ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span>${lineCountStats(totals)}</button>`;
+}
+
 function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
   if(!groupFiles) return files.map(entry=>fileRow(entry,isSelected(entry))).join('');
   const collapsed=new Set(collapsedDirectories);
@@ -1412,10 +1455,8 @@ function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},direc
   const totals=directoryLineTotals(tree,fileLineTotals);
   return renderDirectoryTree(tree,(name,path,depth,children)=>{
     const expanded=!collapsed.has(path);
-    return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(path)}"
-      style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(path)}">
-      ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span>${lineCountStats(totals.get(path))}</button>
-      ${expanded?`<div role="group" aria-label="${esc(path)}">${children()}</div>`:''}`;
+    return fileDirectoryRow(directoryAction,{name,path,depth,expanded,totals:totals.get(path)})+
+      (expanded?`<div role="group" aria-label="${esc(path)}">${children()}</div>`:'');
   },(entry,name,depth)=>fileRow(entry,isSelected(entry),depth));
 }
 
@@ -1643,7 +1684,10 @@ function renderImageDiff(surface, entry, position, floating) {
   updatePaneDividers();
 }
 
+const pendingPreviewKeys=new Set();
+
 function renderDiff(offsets=[]) {
+  pendingPreviewKeys.clear();
   diffViewportObserver?.disconnect();
   diffViewportObserver=null;
   const dock=$('diff-dock'), floating=!$('diff-window').hidden;
@@ -1670,6 +1714,17 @@ function renderDiff(offsets=[]) {
     return;
   }
   imagePreview.clear();
+  // A collapsed panel only needs the filename and the window controls.
+  if(p().native&&(floating?diffWindowCollapsed():state.tab==='log'&&state.diffCollapsed)) {
+    surface.dataset.layout='deferred';
+    surface.innerHTML=floating?'':`<div class="diff-bar" role="group" aria-label="Diff tools">
+      ${diffFileNav(path,position)}<div class="diff-options">${diffCollapseButton(true,false)}
+      ${iconBtn('diff-window','popout','Open floating Diff')}${iconBtn('diff-fullscreen','maximize','Open fullscreen Diff')}</div>
+      </div><div id="diff-dock-columns" hidden></div>`;
+    applyPaneLayout();
+    updatePaneDividers();
+    return;
+  }
   const ready=prepareNativeDiff(entry);
   const key=activeDiffKey(entry);
   if(state.diffHunk.key!==key) state.diffHunk={key,index:0};
@@ -1778,7 +1833,7 @@ function renderDiff(offsets=[]) {
 
 function navigateHunk(step,button,clickCount) {
   const surface=activeDiffSurface(), entries=diffEntries(), entry=selectedEntry(entries);
-  if(!surface||!entry||surface.dataset.layout==='image') return;
+  if(!surface||!entry||surface.dataset.layout==='image'||surface.dataset.layout==='deferred') return;
   const count=entry.hunks.length;
   const index=state.diffHunk.index+step;
   const atBoundary=index<0||index>=count;
@@ -1888,7 +1943,7 @@ async function toggleDiffCollapse() {
   const surface=panel.hidden?$('diff-dock'):$('diff-window-header');
   const button=surface?.querySelector('[data-action="diff-collapse"]');
   if(!button) return;
-  const image = activeDiffSurface()?.dataset.layout === 'image';
+  const layout=activeDiffSurface()?.dataset.layout;
   if(panel.hidden) setDockDiffCollapsed(!state.diffCollapsed);
   else {
     const collapsed=!diffWindowCollapsed();
@@ -1899,7 +1954,7 @@ async function toggleDiffCollapse() {
     if (panel.hidden || !panel.isConnected) return;
     if(!collapsed) refreshAutoDiff();
   }
-  if (image) renderDiff();
+  if(layout==='image'||layout==='deferred') renderDiff();
   else updatePaneDividers();
   surface.querySelector('[data-action="diff-collapse"]')?.focus({preventScroll:true});
 }
@@ -2088,7 +2143,8 @@ async function toggleDiffFullscreen(native=true) {
   if(diffWindowMaximized()) {await restoreDiffWindow();return;}
   if(diffWindowCollapsed()) {
     await setFloatingDiffCollapsed(false);
-    if ($('diff-window-content').dataset.layout === 'image') renderDiff();
+    const layout=$('diff-window-content').dataset.layout;
+    if(layout==='image'||layout==='deferred') renderDiff();
   }
   if (detachedDiff) {
     const session = detachedDiff;
@@ -2167,10 +2223,18 @@ function rememberLogScroll() {
 
 const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,icon,button:btn,directoryButtons,field:(...args)=>textField(...args)});
 
-function renderChangeFiles(files,selected,side) {
+function renderChangeFiles(container,files,selected,side) {
   const {groupFiles,collapsed}=changesLayout();
-  return renderFileList(files,entry=>entry===selected,
-    {groupFiles,collapsedDirectories:collapsed[side]},'change-directory:'+side);
+  const action='change-directory:'+side;
+  if(!p().native||files.length<ChangeList.minFiles) {
+    container.innerHTML=renderFileList(files,entry=>entry===selected,
+      {groupFiles,collapsedDirectories:collapsed[side]},action);
+    return;
+  }
+  const list=new ChangeList();
+  list.prepare(files,{groupFiles,collapsed:collapsed[side],fileTotals:fileLineTotals,
+    fileRow,folderRow:row=>fileDirectoryRow(action,row)});
+  container.replaceChildren(list);
 }
 
 function changeDirectoryAvailability(entries) {
@@ -2181,26 +2245,28 @@ function changeDirectoryAvailability(entries) {
   return {expand:states.some(state=>state.expand),collapse:states.some(state=>state.collapse)};
 }
 
-function updateChangeFileLists(sides=['index','working']) {
+function updateChangeFileLists({sides=['index','working'],reveal=false}={}) {
   const entries=diffEntries(), selected=selectedEntry(entries);
   const panel=$('left-panel');
   const body=panel.querySelector('.side-body'), scroll=body.scrollTop;
   panel.querySelector('[data-action="change-group"]').setAttribute('aria-pressed',changesLayout().groupFiles);
   updateDirectoryButtons(panel.querySelector('.directory-title > .directory-buttons'),changeDirectoryAvailability(entries));
   for(const side of sides) {
-    panel.querySelector(`[data-change-files="${side}"]`).innerHTML=
-      renderChangeFiles(entries.filter(entry=>entry.side===side),selected,side);
+    const container=panel.querySelector(`[data-change-files="${side}"]`);
+    renderChangeFiles(container,entries.filter(entry=>entry.side===side),selected,side);
   }
   body.scrollTop=scroll;
+  for(const list of body.querySelectorAll('gitroom-change-list')) list.select(selected,reveal);
+  if(reveal) body.querySelector('.file-row.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 
 function renderChanges() {
-  const entries=diffEntries(), selected=selectedEntry(entries), staged=stagedFiles().length;
+  const entries=diffEntries(), staged=stagedFiles().length;
   const group=(side,label,glyph,action,actionLabel)=>{
     const files=entries.filter(entry=>entry.side===side);
     return `<div class="subhead">${icon(glyph,'sm')}<strong>${label}</strong><span class="badge">${files.length}</span><span class="spacer"></span>
       ${iconBtn(action,side==='index'?'minus':'plus',actionLabel,'',!files.length)}</div>
-      <div class="files" data-change-files="${side}">${renderChangeFiles(files,selected,side)}</div>`;
+      <div class="files" data-change-files="${side}"></div>`;
   };
   $('workspace').className='workspace resizable-workspace changes-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="Local changes" ${leftVisible()?'':'hidden'}>
@@ -2208,7 +2274,7 @@ function renderChanges() {
       <span class="spacer"></span><button type="button" class="icon-btn" data-action="change-group"
         aria-label="Group changes by directory" title="Group changes by directory"
         aria-pressed="${changesLayout().groupFiles}">${icon('folder','sm')}</button>
-      ${directoryButtons('change-directories',changeDirectoryAvailability(entries))}</div>
+      ${directoryButtons('change-directories',{})}</div>
     <div class="side-body">${p().native?advanced.changeTools():''}${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
     <section class="pane center" aria-label="Working tree"><div class="diff working-diff" id="diff-dock" aria-label="Working tree Diff"></div></section>
     <aside class="pane inspector" id="right-panel" aria-label="Commit editor" ${rightVisible()?'':'hidden'}>
@@ -2219,6 +2285,7 @@ function renderChanges() {
         <label for="commit-message">Commit message</label><textarea id="commit-message" placeholder="Describe the staged changes…">${esc(state.message)}</textarea>
         <div class="button-group"><button class="btn primary" type="submit" aria-keyshortcuts="Control+Enter"${staged?'':' disabled'}>${icon('commit','sm')} Commit</button><kbd>Ctrl+Enter</kbd></div>
       </form></div></aside>${workspaceSplitters(leftVisible(),rightVisible())}`;
+  updateChangeFileLists({reveal:Boolean(state.file)});
   renderDiff();
 }
 
@@ -2305,6 +2372,7 @@ function renderWorktrees() {
 }
 
 function renderWorkspace(focusAction='') {
+  pendingPreviewKeys.clear();
   finishLogColumnDrag(false);
   if(!paneDrag?.isWindow) finishPaneDrag(false);
   const workspace=$('workspace'), model=p().native;
@@ -4505,8 +4573,11 @@ function selectFile(side,path,scroll=false) {
     if(remaining.length!==directories.length) {
       collapsed[entry.side]=remaining;
       saveProjects();
-      updateChangeFileLists([entry.side]);
+      updateChangeFileLists({sides:[entry.side]});
     }
+  }
+  if(state.tab==='changes') {
+    for(const list of $('left-panel').querySelectorAll('gitroom-change-list')) list.select(entry,scroll);
   }
   const action='file:'+(entry?.side||'commit')+':'+path;
   for(const row of $('workspace').querySelectorAll(`.file-row.selected,.file-row[data-action="${CSS.escape(action)}"]`)) {
@@ -4558,22 +4629,28 @@ function updateFilters() {
 
 function selectCommit(hash, scroll=false, modifiers={}) {
   const rows=rowsFor(p());
-  const target=rows.find(row=>row.hash===hash);
+  const view=$('log-table')?.nativeRows;
+  const target=p().native?rows[repo().indices.get(hash)]:rows.find(row=>row.hash===hash);
   if(!target) return;
-  if(!visibleRows().some(row=>row.hash===hash)) {
-    Object.assign(state,{branch:'all',author:'',date:'',path:'',q:''});
-    const filters=state.logOptions.filters;
-    if(isLogMerge(target)) filters.noMerges=false;
-    if(filters.firstParent&&!ancestry(rows,headIndex(),true).has(target.index)) filters.firstParent=false;
-    renderLog();
+  // A selection within the visible history cannot change filtering, folding or graph layout.
+  const shown=view?.rows[view.indices.get(hash)];
+  const reuse=shown&&!shown.folded;
+  if(!reuse) {
+    if(!visibleRows(rows).some(row=>row.hash===hash)) {
+      Object.assign(state,{branch:'all',author:'',date:'',path:'',q:''});
+      const filters=state.logOptions.filters;
+      if(isLogMerge(target)) filters.noMerges=false;
+      if(filters.firstParent&&!ancestry(rows,headIndex(),true).has(target.index)) filters.firstParent=false;
+      renderLog();
+    }
+    const folded=displayRows(visibleRows()).find(row=>row.folded?.includes(hash));
+    if(folded) for(const member of folded.folded) state.logOptions.expandedRuns.add(member);
   }
-  const folded=displayRows(visibleRows()).find(row=>row.folded?.includes(hash));
-  folded?.folded.forEach(member=>state.logOptions.expandedRuns.add(member));
   const table=$('log-table');
   const current=table.scrollTop;
-  const visible=displayRows(visibleRows()).filter(row=>!row.folded).map(row=>row.hash);
+  const visible=modifiers.shiftKey?(reuse?view.rows:displayRows(visibleRows())).filter(row=>!row.folded).map(row=>row.hash):[];
   const anchor=visible.indexOf(state.selectionAnchor), clicked=visible.indexOf(hash);
-  if(modifiers.shiftKey&&anchor!==-1) {
+  if(anchor!==-1&&clicked!==-1) {
     const interval=visible.slice(Math.min(anchor,clicked),Math.max(anchor,clicked)+1);
     const selection=modifiers.ctrlKey||modifiers.metaKey?[...new Set([...state.selectedHashes,...interval])]:interval;
     setCommitSelection(hash,selection,state.selectionAnchor);
@@ -4583,7 +4660,12 @@ function selectCommit(hash, scroll=false, modifiers={}) {
     if(active===hash) selected.add(hash);
     setCommitSelection(active,[...selected],hash);
   } else setCommitSelection(hash);
-  renderRows();renderInspector();renderDiff();
+  if(reuse) {
+    view.selection.clear();
+    for(const selected of state.selectedHashes) view.selection.add(selected);
+    refreshVisibleCommits(view);
+  } else renderRows();
+  renderInspector();renderDiff();
   if(scroll) {
     if(p().native) revealNativeLogRow(hash);
     const row=$('log-rows').querySelector(`[data-action="${CSS.escape('commit:'+hash)}"]`)?.getBoundingClientRect();
@@ -4831,7 +4913,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       }
       layout.groupFiles=!layout.groupFiles;
       saveProjects();
-      updateChangeFileLists();
+      updateChangeFileLists({reveal:true});
       renderDiff();
       return;
     }
@@ -4842,7 +4924,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       if(index<0) directories.push(path);
       else directories.splice(index,1);
       saveProjects();
-      updateChangeFileLists([side]);
+      updateChangeFileLists({sides:[side]});
       $('left-panel').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});
       return;
     }
@@ -5338,8 +5420,13 @@ function workspaceKeydown(event) {
     }
     if(!event.altKey&&['ArrowUp','ArrowDown','j','k'].includes(key)&&!target.closest('[role=tablist],.code-pane,.filters,#left-panel')) {
       event.preventDefault();
-      const rows=displayRows(visibleRows()).filter(row=>!row.folded);
-      const next=rows[rows.findIndex(row=>row.hash===commit()?.hash)+(['ArrowUp','k'].includes(key)?-1:1)];
+      const view=$('log-table').nativeRows;
+      const rows=view?.rows??displayRows(visibleRows());
+      const current=commit()?.hash;
+      const step=['ArrowUp','k'].includes(key)?-1:1;
+      let index=view?(view.indices.get(current)??-1):rows.findIndex(row=>row.hash===current);
+      do {index+=step;} while(rows[index]?.folded);
+      const next=rows[index];
       if(next) {
         selectCommit(next.hash,true);
         if(target.matches('.commit-row')) $('log-rows').querySelector('.commit-row.selected')?.focus({preventScroll:true});
@@ -5371,7 +5458,7 @@ function bindDetachedDiffEvents(host, options) {
 function refreshAutoDiff() {
   const surface=activeDiffSurface();
   const mode=$('diff-window').hidden?state.diffMode:diffFloatingMode||state.diffMode;
-  if(surface?.dataset.layout&&surface.dataset.layout!=='image'&&!surface.hidden&&mode==='auto'&&surface.dataset.layout!==(surface.clientWidth>=860?'side':'unified')) renderDiff();
+  if(['side','unified'].includes(surface?.dataset.layout)&&!surface.hidden&&mode==='auto'&&surface.dataset.layout!==(surface.clientWidth>=860?'side':'unified')) renderDiff();
 }
 
 function syncDiffWindowViewport() {
@@ -5604,17 +5691,19 @@ async function ensureNativePath(path) {
   if(!remaining.length) return;
   record.running=true;
   try {
-    for(let offset=0;offset<remaining.length;offset+=200) {
-      const batch=remaining.slice(offset,offset+200);
+    for(let offset=0;offset<remaining.length;offset+=nativePageSize) {
+      const batch=remaining.slice(offset,offset+nativePageSize);
       const matches=await native.pathHistory(project.id,path,batch);
       for(const oid of batch) record.checked.add(oid);
       for(const oid of matches) record.hits.add(oid);
       if(p()!==project||state.path!==path) break;
     }
-    if(p()===project&&state.tab==='log'&&state.path===path) renderLogContents();
   } catch(error) {
     if(p()===project&&!String(error).includes('repository changed')) toast(String(error));
+    return;
   } finally {record.running=false;}
+  // A page may have arrived while checking this batch. Include its unchecked rows.
+  if(p()===project&&state.tab==='log'&&state.path===path) renderLogContents();
 }
 function ensureNativeFiles(revisions, stash = false) {
   const project=p(), model=project.native;
@@ -5650,20 +5739,23 @@ function prepareNativeDiff(entry) {
     ready=false;
     const version=model.snapshot.version;
     const pendingKey=entry.side?version+':'+key:key;
+    pendingPreviewKeys.add(pendingKey);
     if(model.pending.has(pendingKey)) continue;
     const pending=native.diff(project.id,version,side,revision,path).then(patch=>{
       if(version!==model.snapshot.version&&entry.side) return;
       setLimited(model.diffs,key,patch,Math.max(nativeDiffLimit,revisions.length),null,project.repo.updateDiff);
       project.repo.updateDiff(key);
-      if(p()===project) renderDiff();
     }).catch(error=>{
       if(p()!==project||version!==model.snapshot.version) return;
       if(String(error).includes('repository changed')) return;
       setLimited(model.diffs,key,null,nativeDiffLimit,null,project.repo.updateDiff);
       project.repo.updateDiff(key);
-      toast(String(error));
-      renderDiff();
-    }).finally(()=>model.pending.delete(pendingKey));
+      if(pendingPreviewKeys.has(pendingKey)) toast(String(error));
+    }).finally(()=>{
+      model.pending.delete(pendingKey);
+      // Older requests may fill the cache, but only the last visible result repaints the diff.
+      if(p()===project&&pendingPreviewKeys.delete(pendingKey)&&!pendingPreviewKeys.size&&model.diffs.has(key)) renderDiff();
+    });
     model.pending.set(pendingKey,pending);
   }
   return ready;
@@ -5810,8 +5902,12 @@ async function refreshGitAuthor(project) {
   const request=++model.authorRequest;
   const author=await native.author(project.id).catch(()=>null);
   if(request!==model.authorRequest) return;
+  const changed=model.author?.email!==author?.email;
   model.author=author;
-  if(project===p()) renderGitAuthor(author);
+  if(project!==p()) return;
+  renderGitAuthor(author);
+  const view=$('log-table')?.nativeRows;
+  if(changed&&view&&state.logOptions.highlight.mine) refreshVisibleCommits(view);
 }
 
 async function ensureNativeRegistration(project) {

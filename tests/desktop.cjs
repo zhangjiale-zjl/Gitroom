@@ -370,24 +370,54 @@ async function run() {
     await enterPath(repo);
     await waitText('#status', 'Local repository');
     await waitText('#log-rows', 'Desktop fixture');
+    const markedAsMine = expected => until(() => evaluate(`(() => {
+      const row = document.querySelector('[data-action="commit:${statsHead}"]');
+      return Boolean(row) && row.classList.contains('my-commit') === ${expected};
+    })()`), 'My commits follows the configured author email');
     const checkAuthor = async identity => {
       await waitText('#status-author:not([hidden])', identity);
       assert.equal(await evaluate('document.querySelector("#status-author").title'), 'Git author: ' + identity);
     };
     await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
+    await markedAsMine(true);
     git(repo, 'config', 'author.name', 'QA 新作者 & Team');
     git(repo, 'config', 'author.email', 'override@example.invalid');
     await checkAuthor('QA 新作者 & Team <override@example.invalid>');
+    await markedAsMine(false);
     git(repo, 'config', '--unset', 'author.name');
     git(repo, 'config', '--unset', 'author.email');
     git(repo, 'config', '--unset', 'user.email');
     await checkAuthor('Gitroom QA <global-qa@example.invalid>');
+    await markedAsMine(false);
     git(repo, 'config', 'user.name', '');
     await waitText('#status-author:not([hidden])', 'Git author not set');
     git(repo, 'config', 'user.name', 'Gitroom QA');
     git(repo, 'config', 'user.email', 'gitroom-qa@example.invalid');
     await checkAuthor('Gitroom QA <gitroom-qa@example.invalid>');
-    console.log('PASS status bar uses the effective Git author, refreshes on config edits and inherits global fields');
+    await markedAsMine(true);
+    console.log('PASS status bar and My commits follow local identity, config edits and inherited Git author fields');
+
+    const dockToggle = '#diff-dock [data-action="diff-collapse"]';
+    await click(dockToggle);
+    await evaluate(`(() => {
+      const probe = window.logProbe = {fetch:window.fetch, graph:document.querySelector('#log-rows .graph'), requests:[]};
+      window.fetch = (url, options) => {
+        if (String(url).endsWith('/repository_diff')) probe.requests.push(JSON.parse(options.body).revision);
+        return probe.fetch.call(window, url, options);
+      };
+    })()`);
+    await click('[data-action="commit:' + statsBase + '"]');
+    await waitText('.commit-detail h1','File statistics baseline');
+    await until(() => evaluate('document.querySelector("#diff-dock")?.dataset.layout === "deferred"'), 'deferred text diff');
+    assert.deepEqual(await evaluate('window.logProbe.requests'), []);
+    assert.ok(await evaluate("document.querySelector('#log-rows .graph')===window.logProbe.graph"));
+    await click(dockToggle);
+    await until(() => evaluate('!!document.querySelector("#diff-dock .code-row.add")'), 'expanded baseline patch');
+    assert.deepEqual(await evaluate('window.logProbe.requests'), [statsBase]);
+    await evaluate('window.fetch=window.logProbe.fetch;delete window.logProbe');
+    await click('[data-action="commit:' + statsHead + '"]');
+    await waitText('.commit-detail h1','Desktop fixture');
+    console.log('PASS selecting a commit keeps the graph and reads its text patch only when expanded');
     assert.equal(await evaluate('document.documentElement.dataset.themeMode'),'light');
     assert.equal(readPrefs().theme,'light');
     async function checkTitlebar() {
@@ -765,10 +795,11 @@ async function run() {
     await phaseTwo();
     const generated = path.join(repo,'generated');
     fs.mkdirSync(generated);
-    const generatedFileCount = 1335, generatedLines = 16;
+    const generatedFileCount = 1335, generatedLines = 16, nameDigits = 4;
+    const generatedName = index => `build-${String(index).padStart(nameDigits,'0')}.cmake`;
     const source = Array.from({length:generatedLines}, (_, index) => 'generated line ' + (index + 1)).join('\n') + '\n';
     for (let index = 0; index < generatedFileCount; index++) {
-      fs.writeFileSync(path.join(generated, `build-${String(index).padStart(4,'0')}.cmake`), source);
+      fs.writeFileSync(path.join(generated, generatedName(index)), source);
     }
     const nested = 'generated/nested/shared.txt';
     fs.mkdirSync(path.join(generated,'nested'));
@@ -779,12 +810,31 @@ async function run() {
     await waitText('#log-rows', 'Desktop fixture');
     const started = performance.now();
     await click('[data-action="tab:changes"]');
-    await until(() => evaluate(`(() => {
-      const files = [...document.querySelectorAll('[data-action^="file:working:generated/build-"]')];
-      return files.length === ${generatedFileCount} && files.every(row => row.querySelector('.stats .plus')?.textContent === '+${generatedLines}' &&
-        row.querySelector('.stats .minus')?.textContent === '−0');
-    })()`), '1335 untracked rows have complete line counts');
-    console.log(`PASS ${generatedFileCount} untracked files show +${generatedLines}/−0 without selecting each file (${Math.round(performance.now() - started)} ms)`);
+    await checkLocalLines('working','generated/' + generatedName(0),[generatedLines,0]);
+    const firstPageMs = Math.round(performance.now() - started);
+    const counts = await evaluate(`(() => {
+      const body = document.querySelector('#left-panel .side-body');
+      const files = new Set();
+      let peak = 0;
+      if (!body.clientHeight) throw Error('Changes needs a visible viewport');
+      for (let top = 0; top < body.scrollHeight; top += body.clientHeight) {
+        body.scrollTop = top;
+        body.dispatchEvent(new Event('scroll'));
+        const rows = body.querySelectorAll('[data-action^="file:working:generated/build-"]');
+        peak = Math.max(peak, rows.length);
+        for (const row of rows) {
+          if (row.querySelector('.stats .plus')?.textContent !== '+${generatedLines}' ||
+              row.querySelector('.stats .minus')?.textContent !== '−0') throw Error('Line stats for ' + row.title);
+          files.add(row.title);
+        }
+      }
+      body.scrollTop = 0;
+      body.dispatchEvent(new Event('scroll'));
+      return {names:[...files].sort(), peak};
+    })()`);
+    assert.deepEqual(counts.names, Array.from({length:generatedFileCount}, (_, index) => 'generated/' + generatedName(index)));
+    assert.ok(counts.peak < generatedFileCount);
+    console.log(`PASS ${generatedFileCount} untracked files show +${generatedLines}/−0 without selecting each file (first page ${firstPageMs} ms, peak ${counts.peak} generated rows)`);
     const changeAction = (kind, value) => '[data-action=' + JSON.stringify(kind + ':' + value) + ']';
     const directory = (side, name) => changeAction('change-directory',side + ':' + name);
     const expanded = (side, name, open) => directory(side,name) + '[aria-expanded="' + open + '"]';
@@ -815,6 +865,7 @@ async function run() {
     await click(expanded('working','generated',true));
     await click(groupChanges);
     await checkLocalLines('index',nested,[1,0]);
+    await evaluate("document.querySelector('#left-panel .side-body').scrollTop = document.querySelector('#left-panel .side-body').scrollHeight");
     await checkLocalLines('working',nested,[1,0]);
     assert.equal(await evaluate('document.querySelectorAll(".directory-title .directory-buttons button:disabled").length'),2);
     await click(groupChanges);
@@ -839,7 +890,26 @@ async function run() {
     await click('#diff-dock [data-action="diff-files"]');
     await click('#popover [title="generated/build-0000.cmake"]');
     await checkLocalLines('working','generated/build-0000.cmake',[16,0]);
-    console.log('PASS Changes expands and collapses both sides, preserves directory state across reload and reveals the selected Diff file');
+    const tailIndex = generatedFileCount - 1;
+    const generatedFile = index => 'generated/' + generatedName(index);
+    const tailRow = actionSelector('file:working:' + generatedFile(tailIndex));
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(tailRow)}) === null`), true);
+    await click('#diff-dock [data-action="diff-files"]');
+    await click('#popover [title="' + generatedFile(tailIndex) + '"]');
+    await waitText('#diff-dock .diff-file-button', generatedName(tailIndex));
+    await checkLocalLines('working', generatedFile(tailIndex), [generatedLines,0]);
+    assert.ok(await evaluate(`(() => {
+      const row = document.querySelector(${JSON.stringify(tailRow)});
+      const bounds = row.closest('.side-body').getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      return row.getAttribute('aria-pressed') === 'true' && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+    })()`));
+    await click(tailRow);
+    const arrowUpCode = 38;
+    await menuKey('ArrowUp', arrowUpCode);
+    await waitText('#diff-dock .diff-file-button', generatedName(tailIndex - 1));
+    assert.equal(await evaluate("document.activeElement.dataset.action"), 'file:working:' + generatedFile(tailIndex - 1));
+    console.log('PASS Changes restores directory state and reveals offscreen files from Diff with keyboard navigation');
     async function verifyPushControls() {
       diagnostics = () => evaluate(`JSON.stringify({
         dialog:document.querySelector('#dialog[open]')?.innerText,

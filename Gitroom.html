@@ -2551,6 +2551,38 @@ function graphNode(row, x, lane, head, gap) {
   return `<circle class="graph-node" cx="${x}" cy="${y}" r="${Math.min(dot, gap / 2)}" fill="${fill}"/>`;
 }
 
+const edgesPerBlock = 32;
+const fanout = 2;
+
+// Edges are sorted by start row. Keep the furthest end of each range so a
+// long-lived branch cannot force us to scan unrelated history above the window.
+function indexEdges(edges) {
+  const blocks = Math.ceil(edges.length / edgesPerBlock);
+  let leaves = 1;
+  while (leaves < blocks) leaves *= fanout;
+  const furthest = new Uint32Array(leaves * fanout);
+  for (let i = 0; i < edges.length; i++) {
+    const leaf = leaves + Math.floor(i / edgesPerBlock);
+    furthest[leaf] = Math.max(furthest[leaf], edges[i].end);
+  }
+  for (let i = leaves - 1; i > 0; i--) {
+    furthest[i] = Math.max(furthest[i * fanout], furthest[i * fanout + 1]);
+  }
+  return function visit(start, end, draw, node = 1, first = 0, size = leaves * edgesPerBlock) {
+    if (furthest[node] < start || first >= edges.length || edges[first].start >= end) return;
+    if (node < leaves) {
+      const half = size / fanout;
+      visit(start, end, draw, node * fanout, first, half);
+      visit(start, end, draw, node * fanout + 1, first + half, half);
+      return;
+    }
+    const stop = Math.min(first + size, edges.length);
+    for (let i = first; i < stop && edges[i].start < end; i++) {
+      if (edges[i].end >= start) draw(edges[i]);
+    }
+  };
+}
+
 function buildCommitGraph(ordered, rows, { firstParent, longEdges, head }) {
   const { minWidth, maxWidth, height, left, right, gap } = graphSize;
   const parents = projectGraphParents(ordered, rows, firstParent);
@@ -2587,23 +2619,48 @@ function buildCommitGraph(ordered, rows, { firstParent, longEdges, head }) {
   const spacing = lastLane ? Math.min(gap, (width - left - right) / lastLane) : gap;
   const xAt = lane => left + lane * spacing;
 
+  let visit;
+  function paint(start, end) {
+    if (start === end) return [];
+    const paths = Array.from({ length: end - start }, () => []);
+    function draw(edge) {
+      for (let i = Math.max(start, edge.start); i <= edge.end && i < end; i++) {
+        const path = graphEdgePath(edge, i, xAt, longEdges);
+        if (path) paths[i - start].push(`<path class="graph-edge" d="${path}" stroke="${graphColor(edge.lane)}"/>`);
+      }
+    }
+    if (!visit && !start) {
+      // The first window already starts at the beginning of the edge list.
+      for (const edge of edges) {
+        if (edge.start >= end) break;
+        draw(edge);
+      }
+    } else {
+      visit ??= indexEdges(edges);
+      visit(start, end, draw);
+    }
+    return paths.map((parts, offset) => {
+      const index = start + offset;
+      const lane = lanes[index];
+      const node = graphNode(rows[index], xAt(lane), lane, head, spacing);
+      return `<svg class="graph" aria-hidden="true" viewBox="0 0 ${width} ${height}">${parts.join('')}${node}</svg>`;
+    });
+  }
+
+  // Retain at most one on-screen slice. Small scrolls only paint the newly exposed rows.
+  const maxCachedRows = 128;
+  let top = 0;
+  let previous = [];
   return {
     width,
     render(start, end) {
-      const paths = Array.from({ length: end - start }, () => []);
-      for (const edge of edges) {
-        if (edge.start >= end) break;
-        for (let i = Math.max(start, edge.start); i <= edge.end && i < end; i++) {
-          const path = graphEdgePath(edge, i, xAt, longEdges);
-          if (path) paths[i - start].push(`<path class="graph-edge" d="${path}" stroke="${graphColor(edge.lane)}"/>`);
-        }
-      }
-      return paths.map((parts, offset) => {
-        const index = start + offset;
-        const lane = lanes[index];
-        const node = graphNode(rows[index], xAt(lane), lane, head, spacing);
-        return `<svg class="graph" aria-hidden="true" viewBox="0 0 ${width} ${height}">${parts.join('')}${node}</svg>`;
-      });
+      const from = Math.max(start, top);
+      const to = Math.min(end, top + previous.length);
+      const result = from >= to ? paint(start, end) :
+        paint(start, from).concat(previous.slice(from - top, to - top), paint(to, end));
+      top = start;
+      previous = result.length <= maxCachedRows ? result.slice() : [];
+      return result;
     },
   };
 }

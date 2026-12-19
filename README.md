@@ -38,7 +38,9 @@
 
 **Log → Graph** 用彩色轨道显示已加载提交的分岔和合并，轨道之间用斜直线连接。分支较多时自动调整图列宽度。支持按提交时间或拓扑顺序浏览，以及第一父链和隐藏合并提交等筛选。分支树用于选择和筛选，切换工作分支使用分支右键菜单的 **Checkout** 或顶部的分支菜单。
 
-**Log** 默认显示 **Hash** 列。每个项目分别保存列的显隐、顺序、宽度，以及显示、高亮和提交图选项。下次打开项目时恢复上次选择。
+**Log** 默认显示 **Hash** 列。每个项目分别保存列的显隐、顺序、宽度，以及显示、高亮和提交图选项。下次打开项目时恢复上次选择。**My commits** 根据当前工作树的 Git 作者邮箱高亮提交，修改作者配置后自动更新。
+
+连续浏览已加载的提交时，Gitroom 复用提交图和可见行。折叠 Diff 后选择其他提交只加载变更文件清单，展开时读取所选文本文件的补丁。Changes 的大型文件列表按滚动位置加载界面元素，目录的增删行数始终覆盖全部子文件。
 
 Log 右侧的 **Changed files** 默认按目录分组。点击文件夹按钮可切换平铺列表，选择按项目保存。目录树的双箭头按钮可全部展开或全部折叠。**Changes** 的按钮同时控制 Staged 和 Unstaged，**Changed files** 的按钮控制所选提交的文件列表。也可在分支栏、分支与路径下拉菜单、Diff 文件选择和按目录组织的文件对话框中批量操作。
 
@@ -78,6 +80,7 @@ npm run tauri dev
 
 ```powershell
 npm run build
+node --test tests/commit-graph.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 npm run tauri build -- --no-bundle
 ```
