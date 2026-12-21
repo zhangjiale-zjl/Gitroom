@@ -6,6 +6,7 @@ const newline = original.includes('\r\n') ? '\r\n' : '\n';
 let html = original.replaceAll('\r\n', '\n');
 for (const [source, start, end] of [
   ['project-overview.js', '// Shared project overview', '// End shared project overview'],
+  ['deletion-dialog.js', '// Shared deletion dialogs', '// End shared deletion dialogs'],
   ['workspace-accents.css', '/* Shared workspace accents */', '/* End shared workspace accents */'],
   ['settings.css', '/* Shared Settings styles */', '/* End shared Settings styles */'],
   ['settings-view.js', '// Shared Settings view', '// End shared Settings view'],

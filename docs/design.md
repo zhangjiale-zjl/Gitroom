@@ -166,7 +166,9 @@ Console 记录 `git format-patch -1 <hash>`、`git checkout <hash>`、`git reset
 
 删除远端分支时，确认框列出以该远端分支为上游的本地分支，以及同名且未设置上游的本地分支。每个选项默认不勾选，可逐个选择。已在工作树中检出的分支显示占用信息并禁用。确认后先执行 `git push --delete <remote> refs/heads/<branch>`，成功后对仍符合条件的选中分支执行 `git branch -d -- <local>`。Git 拒绝本地删除时，窗口提示哪些分支需要处理，Console 记录每条命令的结果。
 
-右键删除本地分支时，Linked worktrees 按分支列出关联目录的完整路径，每个目录均须单独勾选。批量操作只删除勾选的工作树及其分支，未被工作树占用的普通分支按原选项处理。主工作树、当前工作树和锁定的工作树受保护。执行时核对登记路径、仓库、分支和提交，并在安全删除时预检合并状态。先运行 `git worktree remove -- <path>` 删除整个目录（包括被忽略的文件），成功后复核分支提交，执行 `git branch -d -- <local>`。强制删除仅将分支参数改为 `-D`，工作树始终执行安全移除。两步结果独立记录在 Console。
+分支删除窗口按分支名显示单行标签。Worktree 对应的复选框控制是否一并移除该分支的关联工作树。Select all 勾选所有可选的工作树和关联本地分支，Clear all 清空可选项，两者都保留独立的强制删除设置。批量删除时普通分支直接计入数量，未勾选的工作树及对应分支保留。
+
+工作树右键菜单和详情栏的 Remove 使用相同的确认窗口。默认仅移除工作树和目录，勾选 Also delete local branch 同时删除本地分支。分离 HEAD 的工作树仅支持移除。主工作树、当前工作树和锁定的工作树受保护。联合删除时核对登记路径、仓库、分支和提交，安全删除时预检合并状态。先运行 `git worktree remove -- <path>` 删除整个目录（包括被忽略的文件），成功后复核分支提交，执行 `git branch -d -- <local>`。强制删除仅将分支参数改为 `-D`。两步结果独立记录在 Console。
 
 非 HEAD 分支的 `Update` 按上游快进该分支，成功时清零 Behind，Console 记录 `git fetch origin <branch>:<branch>`（不同名上游使用对应的源与目标）。`Push…` 的确认窗预填所选分支名，确认后以该分支为源推送，成功时清零 Ahead，Console 记录 `git push origin <branch>`。两项操作都保持当前 Checkout。相应操作无法快进时，Console 记录失败，分支指针保留原值。
 

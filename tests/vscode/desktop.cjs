@@ -156,6 +156,8 @@ async function run() {
   fixture(other);
   const linkedPath=path.join(base,'linked branch');
   git(primary,'worktree','add','-b','linked-clean',linkedPath);
+  const reversePath=path.join(base,'remove from tree');
+  git(primary,'worktree','add','-b','reverse-clean',reversePath);
   git(base,'init','--bare','-b','main',remote);
   git(primary,'remote','add','origin',remote);
   git(primary,'push','-u','origin','main','feature/probe');
@@ -209,7 +211,7 @@ async function run() {
   console.log('PASS checkout, history refresh, author and task completion');
   await click(action('branch:local:linked-clean'));
   await click('#branch-delete-selected');
-  await waitText('#dialog .delete-tree-path',linkedPath);
+  await waitText('#dialog .deletion-row','linked-clean');
   assert.equal(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'),true);
   await click('#dialog input[name=removeWorktree]');
   await click('#dialog button[type=submit]');
@@ -217,6 +219,16 @@ async function run() {
   await waitText('#notifications [data-status=completed]', 'Delete branch and worktree');
   await click(action('branch:all'));
   console.log('PASS deleting a local branch removes only the confirmed linked worktree');
+  await click('#tab-worktrees');
+  await click(action('worktree:'+reversePath));
+  await click('#workspace '+action('worktree-remove'));
+  await waitText('#dialog .deletion-row','reverse-clean');
+  assert.equal(await evaluate('document.querySelector("#dialog [name=deleteLocal]").checked'),false);
+  await click('#dialog [name=deleteLocal]');
+  await click('#dialog button[type=submit]');
+  await until(()=>!fs.existsSync(reversePath)&&!git(primary,'branch','--list','reverse-clean'),'worktree and local branch removed');
+  await click('#tab-log');
+  console.log('PASS worktree removal optionally deletes its local branch from the editor');
   fs.appendFileSync(path.join(primary,'notes.txt'),'second line\n');
   await waitText('#tab-changes .badge','1');
   await click('#tab-changes');

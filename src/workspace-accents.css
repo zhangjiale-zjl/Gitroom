@@ -151,6 +151,20 @@ img.brand-mark {display:block; width:24px; height:24px; background:none}
 .tree-meter i:first-child {background:var(--mint)}
 .tree-meter i:last-child {background:var(--red)}
 .tree-more {color:var(--accent);margin-top:8px}
+.dialog:has([data-operation="branch-delete"],[data-operation="worktree-remove"]) {width:min(405px,calc(100vw - 24px))}
+.deletion-tools,.deletion-row,.deletion-option,.deletion-force {display:flex;align-items:center;gap:8px;min-height:29px;padding:3px 5px}
+.deletion-tools {justify-content:space-between;padding:0 0 5px 5px;color:var(--muted)}
+.deletion-tools .btn {color:var(--accent);min-height:24px}
+.deletion-list {max-height:46dvh;overflow:auto;overscroll-behavior:contain}
+.deletion-row code {min-width:0;overflow-wrap:anywhere}
+.deletion-row .badge {margin-left:auto;flex-shrink:0;font:11px var(--ui);padding:2px 6px}
+.deletion-row.linked-local {padding-left:26px}
+.deletion-row.kept,.deletion-row:has(:disabled) {color:var(--quiet)}
+label.deletion-row:has(:enabled):hover {background:var(--hover);border-radius:4px}
+.deletion-row:has(:checked) .badge {background:var(--accent-soft);color:var(--accent)}
+:is(.deletion-row,.deletion-option,.deletion-force) input {margin:0;flex:none}
+.deletion-option,.deletion-list + .deletion-force {border-top:1px solid var(--line);margin-top:6px;padding-top:9px}
+.deletion-force:has(:checked) {color:var(--red)}
 @container (max-width:380px) {
   .tree-meter {display:none}
   .tree-path {align-items:flex-start;gap:4px}

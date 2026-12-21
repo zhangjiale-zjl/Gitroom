@@ -2,7 +2,7 @@
   "name": "gitroom",
   "displayName": "Gitroom",
   "description": "Browse Git history, review diffs, manage branches, commit changes and work with stashes and worktrees in one editor.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "zhangjiale-zjl",
   "repository": {
     "type": "git",

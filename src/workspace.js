@@ -8,6 +8,7 @@ import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
 import { displayTreeSummary } from './worktree-view';
 import { projectOverview, rememberOverview } from './project-overview';
+import { deletionDialogs } from './deletion-dialog';
 import { createProjectTabs } from './project-tabs';
 import { renderPushPreview } from './push-preview';
 import { ChangeList, changeRows } from './change-list';
@@ -2427,8 +2428,8 @@ function storageActions() {
 
 function worktreeActions(tree) {
   const busy = removingWorktrees.has(tree.path);
-  return [['worktree-open','Open as project','folder',busy],...(!tree.current?[
-    ['worktree-lock',tree.locked?'Unlock':'Lock','check',busy],['worktree-remove','Remove','close',busy]
+  return [['worktree-open','Open as project','folder',busy],...(!tree.current&&!tree.main?[
+    ['worktree-lock',tree.locked?'Unlock':'Lock','check',busy],['worktree-remove','Remove','close',busy||tree.locked||tree.missing]
   ]:[])];
 }
 
@@ -2457,7 +2458,7 @@ function renderStorage() {
 
 function renderWorktrees() {
   const trees=allWorktrees(), tree=currentWorktree();
-  const label=item=>removingWorktrees.has(item.path)?'Removing…':item.missing?'Missing':item.current?'Current':item.locked?'Locked':'Linked';
+  const label=item=>removingWorktrees.has(item.path)?'Removing…':item.missing?'Missing':item.current?'Current':item.main?'Main':item.locked?'Locked':'Linked';
   const list=trees.map(item=>masterRow('worktree:'+item.path,'folder',pathName(item.path),
     item.branch||item.path,item.path===tree.path,label(item))).join('');
   const controls=iconBtn('worktree-add','plus','New worktree')+btn('worktree-prune','refresh','Prune');
@@ -2683,54 +2684,51 @@ const branchTip=ref=>{
   return row?.oid||row?.hash;
 };
 
+const deletionDialog=deletionDialogs({$,icon,esc,operationDialog});
 let branchDeletion;
 function openBranchDelete(refs) {
-  const selected=[...new Set(refs)], targets=selected.filter(canDeleteBranch);
-  const targetSet=new Set(targets);
-  if(!targets.length) return;
-  const multiple=selected.length>1, label=ref=>filterLabel('branch',ref);
-  const entries=targets.map(ref=>({ref,tip:branchTip(ref),tree:branchWorktree(ref)}));
-  const linked=entries.filter(entry=>entry.tree);
-  const ordinary=selected.filter(ref=>!targetSet.has(ref)||!branchWorktree(ref));
-  const list=multiple&&ordinary.length?`<ul class="branch-delete-list">${ordinary.map(ref=>
-    `<li><code>${esc(label(ref))}</code>${targetSet.has(ref)?'':' <small>Checked out · kept</small>'}</li>`).join('')}</ul>`:'';
-  const worktrees=linked.length?`<fieldset class="branch-choices"><legend>Linked worktrees</legend>
-    ${linked.map(({ref,tree})=>`<label><input type="checkbox" name="removeWorktree" value="${esc(ref)}"${tree.locked?' disabled':''}>
-      <span>Delete <code>${esc(label(ref))}</code> and its worktree directory</span>
-      <code class="delete-tree-path">${esc(tree.path)}</code>
-      ${tree.locked?'<small>Locked · Unlock this worktree first.</small>':''}</label>`).join('')}
-    <p>Checked directories and their contents, including ignored files, will be deleted from disk. Unchecked branches and worktrees are kept.</p>
-    </fieldset>`:'';
-  const remoteTargets=targets.filter(ref=>ref.startsWith('remote:'));
-  const candidatesFor=remoteTargets.length&&localBranchLookup();
-  const choices=remoteTargets.map(ref=>{
-    const candidates=candidatesFor(ref).filter(({name})=>!targetSet.has('local:'+name));
-    const caption='Also delete local '+(candidates.length===1?'branch':'branches')+(multiple?' for '+label(ref):'');
-    if(!candidates.length) return multiple?'':'<p>No corresponding local branch.</p>';
-    return `<fieldset class="branch-choices"><legend>${esc(caption)}</legend>
-      ${candidates.map(({name,worktree})=>`<label><input type="checkbox" name="localBranch" data-ref="${esc(ref)}"
-        value="${esc(name)}"${worktree?' disabled':''}><code>${esc(name)}</code>
-        ${worktree?`<small>${worktree.current?'Current branch':'Checked out in '+esc(worktree.path)}</small>`:''}</label>`).join('')}</fieldset>`;
-  }).join('');
-  const force=targets.some(ref=>ref.startsWith('local:'))?`<fieldset class="branch-choices"><legend>Local deletion</legend>
-    <label><input type="checkbox" name="forceLocal"><span>Force delete selected local branches</span>
-      <small>Allows deletion of unmerged branches. Their commits may no longer be reachable from any branch.</small></label>
-    </fieldset>`:'';
-  branchDeletion={project:p(),targets:entries};
-  operationDialog('branch-delete',multiple?'Delete Branches':remoteBranch(targets[0])?'Delete remote branch':'Delete local branch',
-    'branch',list+worktrees+choices+force,'Delete',multiple?`Delete ${targets.length} selected ${targets.length===1?'branch':'branches'}?`:`Delete '${label(targets[0])}'?`);
-  if(linked.length) {
-    const form=$('operation-form'), submit=$('dialog').querySelector('button[type=submit]');
-    const update=()=>{
-      const count=form.querySelectorAll('[name=removeWorktree]:checked:not(:disabled)').length;
-      const branches=targets.length-linked.length+count;
-      submit.disabled=!branches;
-      submit.textContent=count?`Delete ${branches} ${branches===1?'branch':'branches'} and ${count} ${count===1?'worktree':'worktrees'}`:'Delete';
-      if(multiple) form.previousElementSibling.textContent=`${branches} of ${selected.length} selected branches will be deleted.`;
-    };
-    form.addEventListener('change',update);
-    update();
+  const selected=[...new Set(refs)], targets=new Set(selected.filter(canDeleteBranch));
+  if(!targets.size) return;
+  const candidatesFor=selected.some(ref=>ref.startsWith('remote:'))&&localBranchLookup();
+  const rows=selected.map(ref=>{
+    const locals=ref.startsWith('remote:')?
+      candidatesFor(ref).filter(({name})=>!targets.has('local:'+name)):[];
+    return {ref,label:filterLabel('branch',ref),kept:!targets.has(ref),tree:branchWorktree(ref),tip:branchTip(ref),locals};
+  });
+  branchDeletion={project:p(),targets:rows.filter(row=>!row.kept)};
+  deletionDialog.branches(rows);
+}
+
+function worktreeBranchTip(tree) {
+  if(!tree.branch||tree.branch===repo().branch||branchWorktree('local:'+tree.branch)?.path!==tree.path) return;
+  // The tip can be older than the current page of Log.
+  return p().native ? p().native.snapshot.branches.find(item=>item.name===tree.branch)?.oid
+    : branchTip('local:'+tree.branch);
+}
+
+const removableWorktree=tree=>!tree.current&&!tree.main&&!tree.missing&&!tree.locked&&!removingWorktrees.has(tree.path);
+let worktreeRemoval;
+function openWorktreeRemoval() {
+  const tree=currentWorktree();
+  if(!removableWorktree(tree)) return;
+  const tip=worktreeBranchTip(tree);
+  worktreeRemoval={project:p(),path:tree.path,branch:tree.branch,tip};
+  deletionDialog.worktree(tree.branch,Boolean(tip));
+}
+
+function submitWorktreeRemoval(form,error) {
+  const tree=currentWorktree(), plan=worktreeRemoval;
+  const both=form.elements.deleteLocal?.checked;
+  if(plan?.project!==p()||!removableWorktree(tree)||tree.path!==plan.path||tree.branch!==plan.branch||
+    (both&&(!plan.tip||worktreeBranchTip(tree)!==plan.tip))) {
+    error.textContent='Worktree changed. Reopen the confirmation.';
+    return;
   }
+  worktreeRemoval=null;
+  closeDialog();
+  if(!both) {worktreeAction('remove');return;}
+  deleteBranches([{ref:'local:'+plan.branch,locals:[],tree,tip:plan.tip,
+    forceTip:form.elements.forceLocal.checked?plan.tip:undefined}]);
 }
 
 function submitBranchDelete(form,error) {
@@ -2791,6 +2789,7 @@ function deleteBranches(batch) {
     actions.length>1?`Deleted ${actions.length} selected branches`:
     batch[0].locals.length?`Deleted ${label} and local: ${batch[0].locals.join(', ')}`:`Deleted ${label}`;
   for(const path of paths) removingWorktrees.add(path);
+  if(paths.length) refreshWorktreeList();
   void performNative(action,message).then(success=>{
     for(const path of paths) {
       removingWorktrees.delete(path);
@@ -5257,13 +5256,7 @@ function runAction(action,source,clickCount=0,modifiers) {
       operationDialog(key,'New worktree','worktrees',textField('Directory path','path','D:\\workspaces\\worktree')+
         selectField('Branch','branch',available),'Create worktree');return;
     }
-    case 'worktree-remove': {
-      const tree=currentWorktree();
-      if(tree.current||removingWorktrees.has(tree.path)) return;
-      operationDialog(key,'Remove worktree','worktrees',opValue('path',tree.path),'Remove',
-        'Remove this worktree and delete its directory? '+tree.path);
-      return;
-    }
+    case 'worktree-remove':openWorktreeRemoval();return;
     case 'submodules':
       record('git submodule status',p().id==='relay'?' 45a2d337 deps/test-fixtures (heads/main)':'(no submodules)');
       modal('Submodules','layers',p().id==='relay'?facts([['Path','deps/test-fixtures'],['Revision','45a2d337'],['Status','Initialized']]):
@@ -5359,13 +5352,7 @@ function submitOperation(form) {
   const formData=new FormData(form);
   const values=Object.fromEntries([...formData].map(([key,value])=>[key,value.trim()]));
   const id=form.dataset.operation, error=$('operation-error');
-  if(id==='worktree-remove') {
-    const tree=currentWorktree();
-    if(tree.current||tree.path!==formData.get('path')) {
-      error.textContent='This worktree is no longer selected.';
-      return;
-    }
-  }
+  if(id==='worktree-remove') {submitWorktreeRemoval(form,error);return;}
   if(id==='branch-delete') {submitBranchDelete(form,error);return;}
   if(id==='squash-selected'||id==='drop-selected') {rewriteSelectedCommits(id,values,error);return;}
   if(id==='branch-expression') {
@@ -5429,7 +5416,7 @@ function submitOperation(form) {
     case 'stash-new':case 'shelf-new':createSaved(id.split('-')[0],values.name);break;
     case 'stash-branch':case 'stash-drop':case 'shelf-rename':case 'shelf-delete':
       applySaved(id.split('-')[1],storageEntry(),values.name);break;
-    case 'worktree-add':case 'worktree-remove':worktreeAction(id.slice(9),values);break;
+    case 'worktree-add':worktreeAction('add',values);break;
   }
 }
 
@@ -6024,7 +6011,7 @@ const branchLabels = {
 
 function branchTask(action) {
   if (action.kind==='deleteBranchWithWorktree') {
-    return {label:'Delete branch and worktree', detail:action.branch+' · '+action.path};
+    return {label:'Delete branch and worktree', detail:action.path, inspect:true};
   }
   if (action.kind==='branchBatch') {
     if (!action.actions.every(item=>item.kind==='deleteBranch'||item.kind==='deleteBranchWithWorktree')) return;
@@ -6044,7 +6031,7 @@ async function performNative(action, message='', onSuccess) {
   const branch = branchTask(action);
   const label = branch?.label || syncLabels[action.kind];
   const detail = branch?.detail || [action.remote, action.target || action.branch].filter(Boolean).join('/') || project.path;
-  const task = label && notifications.start(label, project.name, detail, {origin:project.id, sessionId:session?.id});
+  const task = label && notifications.start(label, project.name, detail, {origin:project.id, sessionId:session?.id, inspect:branch?.inspect});
   const addResult=(command,result='',exit=0)=>{
     const item={command,result,exit};
     if(session) {

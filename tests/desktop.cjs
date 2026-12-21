@@ -88,6 +88,8 @@ for (const alias of ['linked-alias', 'kept-alias', 'spare-alias']) {
 git(repo, 'branch', '--set-upstream-to=origin/main', 'other-upstream');
 const branchChoiceWorktree = path.join(base, 'branch choice & 目录');
 git(repo, 'worktree', 'add', branchChoiceWorktree, 'spare-alias');
+const reverseWorktree = path.join(base, 'reverse choice & 目录');
+git(repo, 'worktree', 'add', reverseWorktree, 'zulu');
 fs.writeFileSync(path.join(repo, 'engine file.txt'), changed);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn, label) {
@@ -1164,6 +1166,12 @@ async function run() {
       };
       const choices = () => evaluate(`Array.from(document.querySelectorAll('#dialog input[name=localBranch]'),
         input => [input.value, input.checked, input.disabled])`);
+      const selectAll = '#dialog #select-all-deletions';
+      const noDetails = async () => {
+        const content = await evaluate('document.querySelector("#dialog-body").textContent');
+        assert.ok(!content.includes(base));
+        assert.equal(await evaluate('document.querySelector("#operation-form small")===null'),true);
+      };
       const confirm = async name => {
         await click('#dialog button[type=submit]');
         await until(() => evaluate('!document.querySelector(' + JSON.stringify(remoteRow(name)) + ')'), 'remote branch removed');
@@ -1176,7 +1184,7 @@ async function run() {
       await click('#dialog [data-action=close-dialog]');
       await openDelete('other-upstream');
       assert.deepEqual(await choices(), []);
-      await waitText('#dialog', 'No corresponding local branch');
+      await waitText('#dialog .deletion-list', 'origin/other-upstream');
       await click('#dialog [data-action=close-dialog]');
       assert.ok(heads(remote).includes('other-upstream'));
 
@@ -1188,6 +1196,14 @@ async function run() {
       assert.deepEqual(await choices(), [
         ['kept-alias', false, false], ['linked-alias', false, false], ['spare-alias', false, true], ['topic/remove', false, false],
       ]);
+      await noDetails();
+      await click(selectAll);
+      assert.deepEqual(await choices(), [
+        ['kept-alias', true, false], ['linked-alias', true, false], ['spare-alias', false, true], ['topic/remove', true, false],
+      ]);
+      await waitText(selectAll,'Clear all');
+      await click(selectAll);
+      assert.ok((await choices()).every(([,checked])=>!checked));
       await click('#dialog input[value="linked-alias"]');
       await click('#dialog input[value="topic/remove"]');
       await confirm('topic/remove');
@@ -1232,14 +1248,16 @@ async function run() {
       await branchMenu(batch[2]);
       assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(menuAction('branch-compare-selected'))})`),false);
       await click(menuAction('branch-delete-selected'));
-      await waitText('#dialog[open]', 'Delete 3 selected branches?');
+      await waitText('#dialog[open] .deletion-tools', '3 branches');
       assert.deepEqual(await choices(),batch.map(name=>[name,false,false]));
+      await click(selectAll);
+      assert.deepEqual(await choices(),batch.map(name=>[name,true,false]));
       await click('#dialog [data-action=close-dialog]');
       assert.ok(batch.every(name=>heads(remote).includes(name)));
       await evaluate(`document.querySelector(${JSON.stringify(remoteRow('docs/alpha'))}).focus({preventScroll:true})`);
       for(const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:'Delete',
         code:'Delete',windowsVirtualKeyCode:46,modifiers:1});
-      await waitText('#dialog[open]', 'Delete 3 selected branches?');
+      await waitText('#dialog[open] .deletion-tools', '3 branches');
       await click('#dialog input[value="batch/b"]');
       await confirm(batch[2]);
       assert.ok(batch.every(name=>!heads(remote).includes(name)));
@@ -1248,14 +1266,24 @@ async function run() {
       await click(action('branch:local:main'));
       await click(action('branch:local:batch/c'),1,2);
       await click(action('branch:local:spare-alias'),1,2);
+      await click(action('branch:local:zulu'),1,2);
       await click('#branch-delete-selected');
-      await waitText('#dialog[open]','Checked out · kept');
-      await waitText('#dialog[open]','1 of 3 selected branches will be deleted.');
-      assert.equal(await evaluate('document.querySelector("#dialog [name=removeWorktree]").checked'),false);
+      await waitText('#dialog[open] .deletion-row.kept','main');
+      await waitText('#dialog .deletion-tools','1 branch');
+      await noDetails();
+      const checkedTrees = () => evaluate('document.querySelectorAll("#dialog [name=removeWorktree]:checked").length');
+      const linkedCount = 2;
+      await click(selectAll);
+      assert.equal(await checkedTrees(),linkedCount);
+      assert.equal(await evaluate('document.querySelector("#dialog [name=forceLocal]").checked'),false);
+      await waitText('#dialog .deletion-tools','3 branches · 2 worktrees');
+      await click(selectAll);
+      assert.equal(await checkedTrees(),0);
       await click('#dialog button[type=submit]');
       await until(() => !heads(repo).includes('batch/c'), 'eligible local branch deleted');
       assert.ok(heads(repo).includes('main')&&heads(repo).includes('spare-alias'));
-      assert.ok(fs.existsSync(branchChoiceWorktree));
+      assert.ok(fs.existsSync(branchChoiceWorktree)&&fs.existsSync(reverseWorktree));
+      console.log('PASS Select all and Clear all cover optional worktrees and local branches without force or protected rows');
       console.log('PASS Ctrl and Shift branch selection, two-branch history and file Diff, update and confirmed batch deletion');
 
       const unmergedTip=git(repo,'commit-tree',statsHead+'^{tree}','-p',statsHead,'-m','Unmerged local work').trim();
@@ -1286,7 +1314,8 @@ async function run() {
       const openLinkedDelete = async () => {
         await click(linkedRow,1,0,'right');
         await click(menuAction('branch-delete:local:spare-alias'));
-        await waitText('#dialog[open] .delete-tree-path', branchChoiceWorktree);
+        await waitText('#dialog[open] .deletion-row', 'spare-alias');
+        await noDetails();
         assert.equal(await evaluate('document.querySelector("#dialog [name=removeWorktree]").checked'),false);
         assert.equal(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'),true);
       };
@@ -1298,7 +1327,7 @@ async function run() {
       assert.ok(heads(repo).includes('spare-alias')&&fs.existsSync(branchChoiceWorktree));
       await openLinkedDelete();
       await click(removeTree);
-      await waitText('#dialog button[type=submit]','Delete 1 branch and 1 worktree');
+      await waitText('#dialog button[type=submit]','Delete both');
       await click('#dialog button[type=submit]');
       await until(() => !fs.existsSync(branchChoiceWorktree)&&!heads(repo).includes('spare-alias'), 'linked directory and branch removed');
       await until(() => evaluate('!document.querySelector('+JSON.stringify('#tree-items '+linkedRow)+')'), 'linked branch removed from the branch tree');
@@ -1306,6 +1335,32 @@ async function run() {
       console.log('PASS branch context menu confirms exact worktree path, cancellation, mixed selection and removal');
       await click(action('branch:all'));
       console.log('PASS alphabetic folder-first branch tree, remote-only and selected local deletion, worktree protection');
+      await click('#tab-worktrees');
+      const reverseRow=action('worktree:'+reverseWorktree);
+      const removeFromTree=async()=>{
+        await click(reverseRow,1,0,'right');
+        await activate(menuAction('worktree-remove'));
+        await waitText('#dialog[open] .deletion-row','zulu');
+        await noDetails();
+        assert.equal(await evaluate('document.querySelector("#dialog [name=deleteLocal]").checked'),false);
+      };
+      const linkedBranch='#dialog input[name=deleteLocal]';
+      await removeFromTree();
+      await click(linkedBranch);
+      await click(force);
+      await click(linkedBranch);
+      assert.equal(await evaluate('document.querySelector("#dialog [name=forceLocal]").checked'),false);
+      await click('#dialog [data-action=close-dialog]');
+      assert.ok(fs.existsSync(reverseWorktree)&&heads(repo).includes('zulu'));
+      await removeFromTree();
+      await click(linkedBranch);
+      await click('#dialog button[type=submit]');
+      await until(()=>!fs.existsSync(reverseWorktree)&&!heads(repo).includes('zulu'),'remove worktree with its local branch');
+      await until(()=>evaluate('!document.querySelector('+JSON.stringify('#left-panel '+reverseRow)+')'),'worktree list refresh');
+      assert.ok(heads(remote).includes('zulu'));
+      await click('#tab-log');
+      await waitText('#log-rows','Desktop fixture');
+      console.log('PASS worktree right-click removal deletes the opted-in local branch and preserves its remote');
     }
 
     async function phaseTwo() {
@@ -1604,7 +1659,8 @@ async function run() {
       const requestRemoval = async () => {
         await click(worktreeRow, 1, 0, 'right');
         await activate('#popover ' + byAction('worktree-remove'));
-        await waitText('#dialog[open]', linked);
+        await waitText('#dialog[open] .deletion-row', 'linked');
+        assert.equal(await evaluate('document.querySelector("#dialog [name=deleteLocal]").checked'),false);
       };
       const removal = '#notifications .task-row:first-child';
       const marker = path.join(linked, 'untracked.txt');
@@ -1671,6 +1727,7 @@ async function run() {
       await waitText(removal + '[data-status=completed]', linked);
       await until(() => evaluate(`!document.querySelector(${JSON.stringify(worktreeRow)})`), 'linked row removed');
       assert.ok(!fs.existsSync(linked));
+      assert.equal(git(repo,'branch','--list','linked').trim(),'linked');
       await click('#notifications-toggle');
       await exists('#notifications:not([hidden]) .task-row[data-status=completed]');
       await click('#clear-finished');
