@@ -5,6 +5,9 @@ use crate::{
 };
 use std::{fs, mem::size_of, path::Path, process::Command, sync::Mutex};
 
+#[path = "../../tests/branch_worktree.rs"]
+mod branch_worktree;
+
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(path)

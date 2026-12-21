@@ -86,7 +86,7 @@ for (const alias of ['linked-alias', 'kept-alias', 'spare-alias']) {
   git(repo, 'branch', '--set-upstream-to=origin/topic/remove', alias);
 }
 git(repo, 'branch', '--set-upstream-to=origin/main', 'other-upstream');
-const branchChoiceWorktree = path.join(base, 'branch-choice-worktree');
+const branchChoiceWorktree = path.join(base, 'branch choice & 目录');
 git(repo, 'worktree', 'add', branchChoiceWorktree, 'spare-alias');
 fs.writeFileSync(path.join(repo, 'engine file.txt'), changed);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -180,11 +180,17 @@ async function run() {
       })()`), selector);
     }
     async function pointerPosition(selector) {
-      const point = await until(() => evaluate(`(() => {
+      const point = await until(() => evaluate(`(async () => {
         const node = document.querySelector(${JSON.stringify(selector)});
         if (!node || node.disabled || !node.getClientRects().length) return null;
-        node.scrollIntoView({block:'nearest'});
+        node.scrollIntoView({block:'nearest',behavior:'instant'});
         const r = node.getBoundingClientRect();
+        // Closing a dialog can restore the branch pane's scroll position on the next frame.
+        if (node.matches('.tree-row')) {
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          if (node.getBoundingClientRect().y !== r.y ||
+              !node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) return null;
+        }
         return [r.x+r.width/2,r.y+r.height/2];
       })()`), selector);
       assert.ok(point, selector);
@@ -1037,7 +1043,7 @@ async function run() {
       const start = git(repo,'rev-parse',branch).trim();
       const primary = git(remote,'rev-parse','main').trim();
       const open = async () => {
-        await click(actionSelector('branch:local:'+branch),1,0,'right');
+        await click('#tree-items '+actionSelector('branch:local:'+branch),1,0,'right');
         await click(menuAction('branch-push:'+branch));
         await waitText('#dialog[open]',branch);
         await until(() => evaluate('!!document.querySelector("#operation-form [name=remote] option[value=review]")'),'alternate remote available');
@@ -1241,11 +1247,15 @@ async function run() {
 
       await click(action('branch:local:main'));
       await click(action('branch:local:batch/c'),1,2);
+      await click(action('branch:local:spare-alias'),1,2);
       await click('#branch-delete-selected');
       await waitText('#dialog[open]','Checked out · kept');
+      await waitText('#dialog[open]','1 of 3 selected branches will be deleted.');
+      assert.equal(await evaluate('document.querySelector("#dialog [name=removeWorktree]").checked'),false);
       await click('#dialog button[type=submit]');
       await until(() => !heads(repo).includes('batch/c'), 'eligible local branch deleted');
       assert.ok(heads(repo).includes('main')&&heads(repo).includes('spare-alias'));
+      assert.ok(fs.existsSync(branchChoiceWorktree));
       console.log('PASS Ctrl and Shift branch selection, two-branch history and file Diff, update and confirmed batch deletion');
 
       const unmergedTip=git(repo,'commit-tree',statsHead+'^{tree}','-p',statsHead,'-m','Unmerged local work').trim();
@@ -1271,7 +1281,29 @@ async function run() {
       await until(() => unmergedBranches.every(name=>!heads(repo).includes(name)), 'explicit force deletion completed');
       console.log('PASS default deletion keeps unmerged branches, batch report explains why and explicit force deletes both');
 
-      git(repo, 'worktree', 'remove', '--', branchChoiceWorktree);
+      const linkedRow=action('branch:local:spare-alias');
+      const removeTree='#dialog [name=removeWorktree]';
+      const openLinkedDelete = async () => {
+        await click(linkedRow,1,0,'right');
+        await click(menuAction('branch-delete:local:spare-alias'));
+        await waitText('#dialog[open] .delete-tree-path', branchChoiceWorktree);
+        assert.equal(await evaluate('document.querySelector("#dialog [name=removeWorktree]").checked'),false);
+        assert.equal(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'),true);
+      };
+      await openLinkedDelete();
+      await click(force);
+      assert.equal(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'),true);
+      await click(removeTree);
+      await click('#dialog [data-action=close-dialog]');
+      assert.ok(heads(repo).includes('spare-alias')&&fs.existsSync(branchChoiceWorktree));
+      await openLinkedDelete();
+      await click(removeTree);
+      await waitText('#dialog button[type=submit]','Delete 1 branch and 1 worktree');
+      await click('#dialog button[type=submit]');
+      await until(() => !fs.existsSync(branchChoiceWorktree)&&!heads(repo).includes('spare-alias'), 'linked directory and branch removed');
+      await until(() => evaluate('!document.querySelector('+JSON.stringify('#tree-items '+linkedRow)+')'), 'linked branch removed from the branch tree');
+      assert.ok(!git(repo,'worktree','list','--porcelain').includes('refs/heads/spare-alias'));
+      console.log('PASS branch context menu confirms exact worktree path, cancellation, mixed selection and removal');
       await click(action('branch:all'));
       console.log('PASS alphabetic folder-first branch tree, remote-only and selected local deletion, worktree protection');
     }

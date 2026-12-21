@@ -154,6 +154,8 @@ async function run() {
   }));
   fixture(primary);
   fixture(other);
+  const linkedPath=path.join(base,'linked branch');
+  git(primary,'worktree','add','-b','linked-clean',linkedPath);
   git(base,'init','--bare','-b','main',remote);
   git(primary,'remote','add','origin',remote);
   git(primary,'push','-u','origin','main','feature/probe');
@@ -205,6 +207,16 @@ async function run() {
   await waitText('#notifications [data-status=completed]', 'Switch branch');
   await waitText('#status-author', 'qa@example.invalid');
   console.log('PASS checkout, history refresh, author and task completion');
+  await click(action('branch:local:linked-clean'));
+  await click('#branch-delete-selected');
+  await waitText('#dialog .delete-tree-path',linkedPath);
+  assert.equal(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'),true);
+  await click('#dialog input[name=removeWorktree]');
+  await click('#dialog button[type=submit]');
+  await until(()=>!fs.existsSync(linkedPath)&&!git(primary,'branch','--list','linked-clean'),'linked branch removed');
+  await waitText('#notifications [data-status=completed]', 'Delete branch and worktree');
+  await click(action('branch:all'));
+  console.log('PASS deleting a local branch removes only the confirmed linked worktree');
   fs.appendFileSync(path.join(primary,'notes.txt'),'second line\n');
   await waitText('#tab-changes .badge','1');
   await click('#tab-changes');

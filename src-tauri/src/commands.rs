@@ -58,6 +58,12 @@ pub enum Action {
         #[serde(default)]
         local_branches: Vec<String>,
     },
+    DeleteBranchWithWorktree {
+        branch: String,
+        path: String,
+        tip: String,
+        force: bool,
+    },
     BranchBatch {
         actions: Vec<Action>,
     },
@@ -127,11 +133,11 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn deletes_branches(&self) -> bool {
+    pub fn only_deletes_refs(&self) -> bool {
         match self {
             Self::DeleteBranch { .. } => true,
             Self::BranchBatch { actions } => {
-                !actions.is_empty() && actions.iter().all(Self::deletes_branches)
+                !actions.is_empty() && actions.iter().all(Self::only_deletes_refs)
             }
             _ => false,
         }
@@ -360,7 +366,9 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
             force_tip,
             ..
         } => branch_deletion(reader, &branch, remote.as_deref(), force_tip.as_deref())?,
-        Action::BranchBatch { .. } => return Err("Invalid branch batch.".into()),
+        Action::BranchBatch { .. } | Action::DeleteBranchWithWorktree { .. } => {
+            return Err("Expected a single Git command.".into());
+        }
         Action::Fetch { remote, prune } => {
             let mut args = vec!["fetch", "--progress"];
             if prune {
@@ -609,6 +617,124 @@ fn delete_remote_and_locals(
     Ok(0)
 }
 
+// Check the same merge base as "git branch -d" before removing anything on disk.
+fn check_merged(git: &git2::Repository, branch: &str, tip: git2::Oid) -> Result<()> {
+    let local = git
+        .find_branch(branch, git2::BranchType::Local)
+        .map_err(|e| e.to_string())?;
+    let base = match local.upstream() {
+        Ok(upstream) => upstream.into_reference(),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => git.head().map_err(|e| e.to_string())?,
+        Err(e) => return Err(e.to_string()),
+    };
+    let base = base.peel_to_commit().map_err(|e| e.to_string())?.id();
+    if base != tip
+        && !git
+            .graph_descendant_of(base, tip)
+            .map_err(|e| e.to_string())?
+    {
+        return Err(format!(
+            "Branch '{branch}' is not fully merged. Kept the branch and worktree."
+        ));
+    }
+    Ok(())
+}
+
+fn delete_branch_with_worktree(
+    reader: &Reader,
+    root: &Path,
+    branch: &str,
+    directory: &str,
+    tip: &str,
+    force: bool,
+    emit: &(dyn Fn(Event) + Sync),
+) -> Result<i32> {
+    let full_ref = format!("refs/heads/{}", reference(branch)?);
+    let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
+    let current_tip = || {
+        reader
+            .git
+            .refname_to_id(&full_ref)
+            .map_err(|e| e.to_string())
+    };
+    let changed = "Branch or worktree changed. Reopen the delete dialog.";
+    let head = reader
+        .git
+        .find_reference("HEAD")
+        .map_err(|e| e.to_string())?;
+    if current_tip()? != expected || head.symbolic_target() == Some(full_ref.as_str()) {
+        return Err(changed.into());
+    }
+    if !force {
+        check_merged(&reader.git, branch, expected)?;
+    }
+
+    // Use a freshly registered absolute path, never a branch name or a suffix from the client.
+    let trees = reader.worktrees()?;
+    let mut matches = trees.iter().filter(|tree| tree.branch == branch);
+    let tree = matches.next().ok_or(changed)?;
+    let path = Path::new(&tree.path);
+    if matches.next().is_some()
+        || tree.main
+        || tree.missing
+        || directory != tree.path
+        || !path.is_absolute()
+        || root.starts_with(path)
+        || trees
+            .iter()
+            .any(|other| other.path != tree.path && Path::new(&other.path).starts_with(path))
+    {
+        return Err(changed.into());
+    }
+    if tree.locked {
+        return Err(format!("Unlock the worktree before deleting '{branch}'."));
+    }
+    let canonical = |p: &Path| dunce::canonicalize(p).map_err(|e| e.to_string());
+    let linked = git2::Repository::open(path).map_err(|e| e.to_string())?;
+    let common = canonical(reader.git.commondir())?;
+    if !linked.is_worktree()
+        || common.starts_with(path)
+        || canonical(linked.commondir())? != common
+        || canonical(linked.workdir().ok_or(changed)?)? != path
+        || linked.state() != git2::RepositoryState::Clean
+        || linked.head().map_err(|e| e.to_string())?.name() != Some(full_ref.as_str())
+        || current_tip()? != expected
+    {
+        return Err(changed.into());
+    }
+    drop(linked);
+
+    // Force applies only to the branch. Git must still reject dirty and locked worktrees.
+    let remove = Invocation::new([
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+        "--",
+        &tree.path,
+    ]);
+    let code = execute(root, remove, emit)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    if path.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("Directory still exists. Kept branch '{branch}'."));
+    }
+    if current_tip()? != expected {
+        return Err(format!(
+            "Worktree removed. Branch '{branch}' changed and was kept."
+        ));
+    }
+    let delete = branch_deletion(reader, branch, None, force.then_some(tip))?;
+    let code = execute(root, delete, emit)?;
+    if code != 0 {
+        return Err(format!(
+            "Worktree removed. Could not delete '{branch}'. See Console for details."
+        ));
+    }
+    Ok(code)
+}
+
 // Keep the command line below the Windows limit, even when an argument needs escaping.
 const LOCAL_DELETE_ARGUMENT_BYTES: usize = 12 * 1024;
 
@@ -714,6 +840,7 @@ pub fn run(
                 !matches!(
                     action,
                     Action::DeleteBranch { .. }
+                        | Action::DeleteBranchWithWorktree { .. }
                         | Action::Fetch { .. }
                         | Action::Pull { .. }
                         | Action::UpdateBranch { .. }
@@ -734,6 +861,9 @@ pub fn run(
             }
             let action = actions.next().expect("remaining branch action");
             let label = match &action {
+                Action::DeleteBranchWithWorktree { branch, .. } => {
+                    format!("Delete {branch} and worktree")
+                }
                 Action::DeleteBranch { branch, remote, .. } => match remote {
                     Some(remote) => format!("Delete {remote}/{branch}"),
                     None => format!("Delete {branch}"),
@@ -796,6 +926,15 @@ pub fn run(
             exit: Some(i32::from(failed > 0)),
         });
         return Ok(i32::from(failed > 0));
+    }
+    if let Action::DeleteBranchWithWorktree {
+        branch,
+        path: directory,
+        tip,
+        force,
+    } = &action
+    {
+        return delete_branch_with_worktree(reader, path, branch, directory, tip, *force, emit);
     }
     if let Action::DeleteBranch {
         branch,

@@ -130,9 +130,10 @@ pub struct Saved {
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {
     pub path: String,
-    branch: String,
-    locked: bool,
-    missing: bool,
+    pub branch: String,
+    pub main: bool,
+    pub locked: bool,
+    pub missing: bool,
 }
 
 #[derive(Serialize)]
@@ -535,6 +536,7 @@ impl Reader {
                     })
                     .unwrap_or_default();
                 Worktree {
+                    main: false,
                     path: dunce::canonicalize(path)
                         .unwrap_or_else(|_| path.to_path_buf())
                         .to_string_lossy()
@@ -560,6 +562,7 @@ impl Reader {
                     worktrees.insert(
                         0,
                         Worktree {
+                            main: true,
                             path: path.to_string_lossy().into_owned(),
                             branch,
                             locked: false,

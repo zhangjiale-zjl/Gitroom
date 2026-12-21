@@ -216,7 +216,7 @@ impl Workspace {
 
     pub fn execute(&self, action: Action, emit: &(impl Fn(Event) + Sync)) -> Result<i32> {
         let read_only = matches!(action, Action::Console { .. });
-        let refs_only = action.deletes_branches();
+        let refs_only = action.only_deletes_refs();
         let _gate = self.shared.lock().map_err(|err| err.to_string())?;
         let mut reader = self.reader.lock().map_err(|err| err.to_string())?;
         let result = commands::run(action, &reader, self.version(), &self.workdir, emit);

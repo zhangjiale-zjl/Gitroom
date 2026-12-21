@@ -12,7 +12,7 @@ export type Entry = { item: File; hunks: { lines: Line[]; token?: string }[] };
 export type Branch = { name: string; oid: string; remote: string | null; upstream: string | null; ahead: number; behind: number };
 type Remote = { name: string; url: string; branches: Record<string, string> };
 export type Stash = { id: string; name: string; oid: string };
-type Worktree = { path: string; branch: string; locked: boolean; missing: boolean };
+type Worktree = { path: string; branch: string; main: boolean; locked: boolean; missing: boolean };
 export type Snapshot = {
   version: number; logKey: string; head: string | null; branch: string | null; unborn: boolean;
   branches: Branch[]; remotes: Remote[]; tags: Record<string, string>;
@@ -49,6 +49,7 @@ export type Action =
   | { kind: 'newBranch'; branch: string; start?: string }
   | { kind: 'renameBranch'; old: string; branch: string }
   | { kind: 'deleteBranch'; branch: string; remote?: string; localBranches?: string[]; forceTip?: string }
+  | { kind: 'deleteBranchWithWorktree'; branch: string; path: string; tip: string; force: boolean }
   | { kind: 'branchBatch'; actions: Action[] }
   | { kind: 'fetch'; remote?: string; prune: boolean }
   | { kind: 'pull'; remote?: string; branch?: string }
