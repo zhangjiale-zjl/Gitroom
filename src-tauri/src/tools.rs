@@ -62,6 +62,9 @@ pub enum Tool {
         name: String,
         message: String,
     },
+    WorktreeDetails {
+        path: String,
+    },
     WorktreeAdd {
         path: String,
         branch: String,
@@ -607,6 +610,16 @@ pub fn execute(w: &Workspace, tool: Tool) -> Result<Value> {
                 .retain(|p| !changed.contains(p));
             write_metadata(w, &m)?;
             Ok(Value::Null)
+        }
+        Tool::WorktreeDetails { path } => {
+            let directory = w.folder_to_open(Some(&path))?;
+            let reader = Reader::open(&directory)?;
+            if reader.intent_path()? != directory
+                || dunce::canonicalize(reader.git.commondir()).map_err(err)? != w.common
+            {
+                return Err("Worktree registration changed. Refresh the list.".into());
+            }
+            reader.worktree_details()
         }
         Tool::WorktreeAdd { path, branch } => {
             if !Path::new(&path).is_absolute() {

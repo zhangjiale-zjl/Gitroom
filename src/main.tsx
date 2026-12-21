@@ -7,6 +7,7 @@ import { openInSession, restoreDesktopSession, type DesktopSession } from './des
 import { applyThemeMode } from './theme';
 import workspace from './workspace.html?raw';
 import './workspace.css';
+import './workspace-accents.css';
 import './settings.css';
 import './recent-projects.css';
 import './project-tabs.css';

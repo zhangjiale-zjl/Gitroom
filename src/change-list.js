@@ -5,14 +5,21 @@ const rowsPerPage = 24;
 const pageHeight = rowHeight * rowsPerPage;
 
 // The complete file order and directory totals stay independent of mounted pages.
-function changeRows(files, {groupFiles, collapsed, fileTotals}) {
+export function changeRows(files, {groupFiles, collapsed, fileTotals}) {
   if (!groupFiles) return files.map(entry => ({entry, depth:0}));
   const tree = directoryTree(files, entry => entry.item[1]);
   const totals = directoryLineTotals(tree, fileTotals);
   const closed = new Set(collapsed);
   const rows = [];
   function visit(node, depth) {
-    for (const [name, folder] of orderedDirectories(node)) {
+    for (const [label, child] of orderedDirectories(node)) {
+      let folder = child, name = label;
+      // A closed ancestor remains a separate target until the user opens it.
+      while (!closed.has(folder.path) && !folder.items.length && folder.folders.size === 1) {
+        const [segment, next] = folder.folders.entries().next().value;
+        name += '/' + segment;
+        folder = next;
+      }
       const {path} = folder;
       const expanded = !closed.has(path);
       rows.push({name, path, depth, expanded, totals:totals.get(path)});
@@ -32,11 +39,9 @@ export class ChangeList extends HTMLElement {
   #viewport;
   #observer = new ResizeObserver(() => this.refresh());
 
-  prepare(files, options) {
-    this.#rows = changeRows(files, options);
-    this.#render = row => row.entry
-      ? options.fileRow(row.entry, row.entry === this.#selected, row.depth)
-      : options.folderRow(row);
+  prepare(rows, renderRow) {
+    this.#rows = rows;
+    this.#render = row => renderRow(row, this.#selected);
     this.style.setProperty('--change-row-height', rowHeight + 'px');
     this.style.height = this.#rows.length * rowHeight + 'px';
   }

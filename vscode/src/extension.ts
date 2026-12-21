@@ -10,7 +10,7 @@ const sessionKey = 'gitroom.session';
 const approvedKey = 'gitroom.approvedFolders';
 const repoMethods = new Set([
   'repository_status', 'repository_branches', 'repository_initial_log', 'repository_author',
-  'repository_log', 'tracked_paths', 'path_history', 'revision_files', 'repository_diff',
+  'repository_log', 'tracked_paths', 'path_history', 'annotate_file', 'revision_files', 'repository_diff',
   'revision_image_preview', 'local_image_preview', 'repository_action', 'workspace_tool',
 ]);
 const keyFor = (directory: string) => path.resolve(directory).toLowerCase();

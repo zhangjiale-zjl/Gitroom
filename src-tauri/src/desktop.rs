@@ -164,6 +164,20 @@ async fn path_history(
 }
 
 #[tauri::command]
+async fn annotate_file(
+    app: AppHandle,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<crate::annotate::Annotation> {
+    blocking(move || {
+        let repo = app.state::<Desktop>().repos.get(&id)?;
+        crate::annotate::read(&repo.workdir, &revision, &path)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn revision_files(
     app: AppHandle,
     id: String,
@@ -366,6 +380,7 @@ pub fn run() {
             revision_files,
             tracked_paths,
             path_history,
+            annotate_file,
             repository_diff,
             revision_image_preview,
             local_image_preview,

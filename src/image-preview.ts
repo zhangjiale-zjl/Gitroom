@@ -16,6 +16,15 @@ type PreviewSide = {
 type View = { key: string; target: Target; root: HTMLDivElement; phase: 'idle' | 'queued' | 'started' };
 
 const HEADER_LENGTH_BYTES = 4;
+const KIB = 1024;
+const MIB = KIB * KIB;
+const DISPLAY_DECIMALS = 1;
+
+function fileSize(bytes: number) {
+  if (bytes < KIB) return bytes + ' B';
+  return bytes < MIB ? (bytes / KIB).toFixed(DISPLAY_DECIMALS) + ' KiB'
+    : (bytes / MIB).toFixed(DISPLAY_DECIMALS) + ' MiB';
+}
 const INVALID_RESPONSE = 'Invalid image preview response.';
 
 function unpackImagePreview(response: ArrayBuffer) {
@@ -69,6 +78,11 @@ function imagePane(side: ImageSide, label: string, versionLabel: string | undefi
     side.state === 'unavailable' ? side.reason : 'Decoding image…';
   viewport.append(message(status));
   pane.append(caption, viewport);
+  if (side.state === 'ready') {
+    const footer = element('div', 'image-size', label + ' · ' + fileSize(side.size));
+    footer.append(element('span', '', side.mime.slice(side.mime.indexOf('/') + 1).toUpperCase()));
+    pane.append(footer);
+  }
   return { pane, viewport, size };
 }
 

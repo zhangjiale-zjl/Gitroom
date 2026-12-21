@@ -15,19 +15,25 @@
 #notifications {
   position: fixed;
   z-index: 9;
-  right: 9px;
-  bottom: 31px;
-  width: min(435px, calc(100vw - 18px));
+  right: 0;
+  bottom: 25px;
+  width: min(354px, 100vw);
   display: flex;
   flex-direction: column;
-  max-height: min(390px, 66dvh);
   color: var(--text);
   background: var(--raised);
-  border: 1px solid var(--raised-line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  border-left: 1px solid var(--line);
+  box-shadow: -6px 0 20px rgba(0,0,0,.07);
   overflow: hidden;
 }
+#notifications .task-totals, #notifications footer {flex: none; padding: 8px 13px; color: var(--muted); background: var(--panel); font-size: 12px}
+#notifications .task-totals {border-bottom: 1px solid var(--line)}
+#notifications footer {margin-top: auto; border-top: 1px solid var(--line)}
+#notifications .task-tools {display: flex; gap: 8px; margin-top: 6px}
+#notifications .task-tools .btn {font-size: 11px; color: var(--accent); min-height: 22px; padding: 0 4px}
+#notifications .task-state {border-radius: 4px; padding: 1px 5px; background: var(--hover)}
+#notifications .task-heading strong {overflow-wrap: anywhere}
+#notifications .task-row {padding-block: 15px}
 #notifications > header {
   flex: none;
   display: flex;
@@ -76,6 +82,8 @@
   border-radius: inherit;
   animation: task-activity 1.25s ease-in-out infinite alternate;
 }
+.task-progress[aria-valuenow]::after {width:var(--phase-progress);animation:none;background:var(--accent)}
+.task-caption:not(:empty) {margin-top:8px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 @keyframes task-activity {to {transform: translateX(163%)}}
 @media (prefers-reduced-motion: reduce) {.task-progress::after {animation: none}}
 @media (max-width: 780px) {

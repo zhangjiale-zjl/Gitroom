@@ -1,0 +1,60 @@
+.dialog:has(.push-source) {width: min(820px,calc(100vw - 24px))}
+.dialog:has(.push-source) .dialog-content {padding: 0}
+.push-destination {display: grid; grid-template-columns: minmax(0,1fr) minmax(90px,.65fr) minmax(120px,1.6fr) auto; align-items: center; gap: 8px; padding: 13px}
+.push-source, .push-remote, .push-target, .push-upstream {display: flex; align-items: center; gap: 6px; min-width: 0}
+.push-source code, .push-target input {font: 12px var(--mono)}
+.push-source .icon:last-child {margin-inline-start: auto}
+.push-remote, .push-target {height: 32px; background: var(--canvas); border: 1px solid var(--raised-line); border-radius: 5px; padding-inline-start: 8px}
+.push-remote:focus-within, .push-target:focus-within {border-color: var(--focus)}
+.push-destination :is(input,select) {width: 100%; height: 100%; padding: 0; border: 0; background: transparent}
+.push-destination :is(option,optgroup) {background: var(--raised); color: var(--text)}
+#push-existing-label {position: relative; display: grid; place-content: center; height: 100%; width: 30px; flex: none; border-inline-start: 1px solid var(--line)}
+#push-existing-label:focus-within {background: var(--selected)}
+#push-existing-label select {position: absolute; inset: 0; appearance: none; color: transparent; cursor: pointer}
+.dialog:has(.push-source) .dialog-foot {flex-wrap: wrap}
+.push-upstream {font-size: 12px; white-space: nowrap}
+.push-upstream input {margin: 0}
+#push-preview {height: min(455px,max(180px,100dvh - 200px)); display: flex; flex-direction: column; color: var(--muted); border-top: 1px solid var(--line)}
+#push-preview:not(:has(.push-toolbar)) {padding: 18px; line-height: 1.6}
+.push-toolbar, .push-file-heading, .push-range, .push-balance, .push-tabs, .push-file, #push-total {display: flex; align-items: center; gap: 9px}
+.push-toolbar, .push-range, .push-file-heading, #push-total {flex: none; padding: 7px 13px; background: var(--panel); border-bottom: 1px solid var(--line)}
+.push-toolbar {justify-content: space-between; flex-wrap: wrap}
+.push-tabs {border-radius: 6px; padding: 2px; border: 1px solid var(--line); background: var(--chrome); gap: 1px}
+.push-tabs button {border-radius: 4px; padding: 4px 9px; font-size: 12px}
+.push-tabs button:hover {background: var(--hover)}
+.push-tabs [aria-selected=true] {background: var(--raised); color: var(--active-text); box-shadow: 0 1px 2px var(--raised-line); font-weight: 600}
+.push-balance, .push-range, #push-total {font-size: 12px}
+.push-balance span {background: var(--hover); padding: 3px 6px; border-radius: 4px}
+.push-range {background: var(--raised)}
+#push-preview [role=tabpanel], #push-file-view, #push-files-list {flex: 1; min-height: 0}
+#push-files, #push-file-view {display: flex; flex-direction: column}
+#push-commits, #push-files-list, #push-file-diff {overflow: auto; padding: 10px 13px; overscroll-behavior: contain}
+#push-commits h4 {margin: 5px 0; font-size: 12px}
+#push-commits ul + h4 {margin-top: 15px}
+#push-commits code {color: var(--text); font-size: 12px}
+#push-files-list:has(.push-file) {padding: 0}
+#push-files-list .directory-buttons {padding-inline: 6px}
+#push-files-list .file-directory-summary, .push-file {min-height: 34px; border-bottom: 1px solid var(--line); padding-inline: 12px}
+#push-files-list .file-directory-summary {background: var(--panel); font-weight: 600}
+#push-files-list .file-directory-summary .stats {padding-inline-end: 65px}
+.push-file {width: 100%; text-align: left; color: var(--text); font-size: 12px}
+.push-file:hover, #push-files-list .file-directory-summary:hover {background: var(--hover)}
+.push-file .stats, #push-total .stats {margin-inline-start: auto}
+.push-bar {display: flex; width: 56px; height: 5px; flex: none; border-radius: 2px; overflow: hidden}
+.push-bar i:first-child {background: var(--mint)}
+.push-bar i:last-child {background: var(--red)}
+#push-total {min-height: 40px; padding-inline: 12px}
+#push-file-diff {color: var(--text); font: 12px/1.6 var(--mono); margin: 0; user-select: text}
+.push-split {display: flex; position: relative}
+.push-split > .btn {border-start-end-radius: 0; border-end-end-radius: 0}
+.push-options summary {list-style: none; cursor: pointer; border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 1px solid var(--raised-line)}
+.push-options summary::-webkit-details-marker {display: none}
+.push-options-menu {position: absolute; z-index: 3; inset: auto 0 calc(100% + 5px) auto; width: 188px; display: grid; padding: 6px; background: var(--raised); border: 1px solid var(--raised-line); border-radius: 6px; box-shadow: var(--shadow)}
+.push-options-menu small {color: var(--muted); padding: 4px 6px}
+[data-operation="branch-push"] #operation-error:not(:empty) {padding: 6px 13px}
+@media (max-width: 580px) {
+  .push-destination {grid-template-columns: minmax(65px,1fr) minmax(90px,2fr) auto}
+  .push-source {grid-column: 1 / -1}
+  .push-source .icon:last-child, .push-bar {display: none}
+  #push-files-list .file-directory-summary .stats {padding-inline-end: 0}
+}

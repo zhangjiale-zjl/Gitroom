@@ -10,7 +10,7 @@ export type DesktopSession = Record<string, unknown> & {
   theme: ThemeMode;
 };
 
-const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences', 'changesLayouts'];
+const layoutKeys = ['columnLayouts', 'paneLayouts', 'branchLayouts', 'logPreferences', 'changesLayouts', 'projectSummaries'];
 const sessionSaveDelay = 175;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingSave: { preferences: Record<string, unknown>; onError: (cause: unknown) => void } | undefined;

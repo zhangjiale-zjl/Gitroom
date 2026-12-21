@@ -5,6 +5,8 @@ const original = await readFile(file, 'utf8');
 const newline = original.includes('\r\n') ? '\r\n' : '\n';
 let html = original.replaceAll('\r\n', '\n');
 for (const [source, start, end] of [
+  ['project-overview.js', '// Shared project overview', '// End shared project overview'],
+  ['workspace-accents.css', '/* Shared workspace accents */', '/* End shared workspace accents */'],
   ['settings.css', '/* Shared Settings styles */', '/* End shared Settings styles */'],
   ['settings-view.js', '// Shared Settings view', '// End shared Settings view'],
   ['directory-tree.js', '// Shared directory tree', '// End shared directory tree'],
@@ -23,5 +25,7 @@ for (const [source, start, end] of [
   html = html.slice(0, from + start.length) + '\n' +
     content.replaceAll('\r\n', '\n').replace(/^export function /gm, 'function ').trimEnd() + '\n' + html.slice(to);
 }
+const mark = await readFile(new URL('../src/gitroom.png', import.meta.url));
+html = html.replace(/(<img class="brand-mark" id="brand-icon" alt="" src=")[^"]*"/, '$1data:image/png;base64,' + mark.toString('base64') + '"');
 html = html.replaceAll('\n', newline);
 if (html !== original) await writeFile(file, html);

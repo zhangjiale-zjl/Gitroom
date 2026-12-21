@@ -348,6 +348,7 @@ fn native_workflow_preserves_unstaged_hunk_and_pushes_commit() {
                     branch: "main".into(),
                     target: "main".into(),
                     set_upstream: false,
+                    skip_hooks: false,
                     source_tip: Some(head.clone()),
                     lease: None,
                 },
@@ -438,6 +439,7 @@ fn push_uses_explicit_target_and_rejects_a_stale_force_lease() {
                 branch: "local-source".into(),
                 target: "team/topic".into(),
                 set_upstream: false,
+                skip_hooks: false,
                 source_tip: Some(source_tip.to_owned()),
                 lease: lease.map(str::to_owned),
             },
@@ -1112,7 +1114,28 @@ fn linked_worktrees_have_independent_workspace_ids() {
         right.folder_to_open(Some(&left.project.path)).unwrap(),
         left.workdir
     );
+    let details = |path: &str| {
+        left.tool(crate::tools::Tool::WorktreeDetails {
+            path: path.to_owned(),
+        })
+    };
+    let version = left.version();
+    git(&main, &["worktree", "lock", "--reason", "Release QA", linked.to_str().unwrap()]);
+    fs::write(linked.join("独立.txt"), "staged\n").unwrap();
+    git(&linked, &["add", "."]);
+    fs::write(linked.join("独立.txt"), "staged\nlocal\n").unwrap();
+    let info = details(&right.project.path).unwrap();
+    assert_eq!(info["branch"], "feature/linked");
+    assert_eq!(info["subject"], "Base");
+    assert_eq!(info["reason"], "Release QA");
+    assert_eq!(info["changes"][0]["path"], "独立.txt");
+    assert_eq!(info["changes"][0]["indexTotals"], serde_json::json!([1, 0]));
+    assert_eq!(info["changes"][0]["workingTotals"], serde_json::json!([1, 0]));
+    assert_eq!(left.version(), version);
+    assert!(left.status().unwrap().changes.is_empty());
+    git(&main, &["worktree", "unlock", linked.to_str().unwrap()]);
     let unregistered = temporary.path().to_str().unwrap();
+    assert!(details(unregistered).is_err());
     assert!(left
         .folder_to_open(Some(unregistered))
         .unwrap_err()

@@ -8,8 +8,9 @@ export function directoryTree(items, pathFor) {
     const name = parts.pop();
     for (const part of parts) {
       path += (path ? '/' : '') + part;
-      if (!node.folders.has(part)) node.folders.set(part, {path, folders:new Map(), items:[]});
+      if (!node.folders.has(part)) node.folders.set(part, {path, folders:new Map(), items:[], count:0});
       node = node.folders.get(part);
+      node.count++;
     }
     node.items.push({item, name});
   }
@@ -33,7 +34,7 @@ export function directoryPaths(items, pathFor) {
 
 export function renderDirectoryTree(node, folder, leaf, depth = 0) {
   return orderedDirectories(node).map(([name, branch]) => folder(name, branch.path, depth,
-    () => renderDirectoryTree(branch, folder, leaf, depth + 1))).join('') +
+    () => renderDirectoryTree(branch, folder, leaf, depth + 1), branch.count)).join('') +
     node.items.map(({item,name}) => leaf(item,name,depth)).join('');
 }
 

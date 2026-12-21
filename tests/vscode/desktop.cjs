@@ -187,6 +187,14 @@ async function run() {
   await waitText('#tab-changes .badge','0');
   await until(()=>evaluate('!!document.querySelector("#log-rows .commit-row.my-commit")'), 'own commits use the workspace author');
   console.log('PASS Log shows workspace history, own commit highlighting and text Diff');
+  await until(()=>evaluate('document.querySelector("#brand-icon")?.naturalWidth > 0'), 'Gitroom titlebar PNG');
+  await click('#diff-dock '+action('annotate'));
+  await waitText('#annotate-view [data-annotate-line="1"]','first line');
+  await click('#annotate-view [data-annotate="close"]');
+  await click('#project-add');
+  await waitText('#project-options .project-branch','main');
+  await click('#project-add');
+  console.log('PASS PNG titlebar icon, line history and project status in the VS Code webview');
   await click('.branch-quick');
   await click('#popover .menu-directory[title=feature]');
   await click('#popover '+action('checkout:feature/probe'));
@@ -201,6 +209,10 @@ async function run() {
   await waitText('#tab-changes .badge','1');
   await click('#tab-changes');
   await waitText('#diff-dock','second line');
+  await until(()=>evaluate('!!document.querySelector("#change-search")'),'file filter available');
+  await click(action('change-scope:tracked'));
+  await waitText('#left-panel','notes.txt');
+  await click(action('change-scope:all'));
   await click(action('stage-hunk:0'));
   await waitText('.commit-target .badge', '1 staged');
   assert.match(git(primary,'diff','--cached'),/second line/);

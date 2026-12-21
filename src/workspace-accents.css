@@ -1,0 +1,157 @@
+:root {
+  --accent: #2958c5;
+  --accent-soft: #e5edff;
+  --focus: #3866d5;
+  --text: #1c2635;
+  --muted: #46556b;
+  --quiet: #647187;
+  --active-text: #142c5a;
+  --selected: #e4edff;
+  --ref-bg: #eff2f6;
+  --ref-text: #47566e;
+  --ref-head-bg: var(--accent-soft);
+  --ref-head-text: var(--accent);
+  --ref-head-line: #c7d7ff;
+  --line: #dfe4ec;
+  --raised-line: #d5ddea;
+  --chrome: #f4f6fa;
+  --panel: #f8f9fc;
+  --branch-highlight: #f6f8fc;
+  --primary-bg: #315ece;
+  --primary-hover: #214cb6;
+  --primary-text: #fff;
+  --hunk-bg: #f1f4fa;
+  --hunk-active-bg: #e1eaff;
+}
+:root[data-theme=dark] {
+  --accent: #99bdff;
+  --accent-soft: #2c4165;
+  --focus: #82acff;
+  --canvas: #1e2229;
+  --panel: #24282f;
+  --raised: #292e36;
+  --chrome: #292e36;
+  --text: #e5eaf2;
+  --muted: #bdc6d5;
+  --quiet: #9ba8bc;
+  --line: #39404b;
+  --selected: var(--accent-soft);
+  --ref-head-bg: #273e63;
+  --ref-head-text: #bdd6ff;
+  --ref-head-line: #42619b;
+  --branch-highlight: #22262e;
+  --hunk-active-bg: #273b5c;
+  --primary-bg: #3766d1;
+  --primary-hover: #4774de;
+  --primary-text: white;
+  --diff-add-bg: #1f3d33;
+  --diff-del-bg: #452c34;
+}
+.launcher-window-title {display:flex; align-items:center; gap:8px}
+img.brand-mark {display:block; width:24px; height:24px; background:none}
+.project-tab.current {background:var(--raised); box-shadow:0 0 0 1px var(--line),0 1px 2px #122e4e0d}
+.tab[aria-selected=true] {color:var(--accent); background:transparent; font-weight:600}
+.tab[aria-selected=true] :is(.icon,.badge),.tree-row[aria-current=true] :is(.tree-meta,.icon,code),
+.ref.head .icon,.log-load,.hunk-header .btn,.commit-row.my-commit .author {color:var(--accent)}
+.tab[aria-selected=true] .badge,.tree-meta .current-label {background:var(--accent-soft)}
+.branch-item .tree-row {gap:4px; padding-right:22px}
+.tree-row.tree-node:not(.tree-group) {padding-left:calc(21px + 9px * var(--depth,0))}
+.tree-node {padding-left:calc(6px + 9px * var(--depth,0))}
+.tree-row[aria-current=true] code,.commit-row.my-commit .author {font-weight:600}
+.tree-meta {color:var(--accent)}
+.tree-meta .current-label {display:none; font:500 10px var(--ui); border-radius:4px; padding:1px 5px}
+.branches-content {container-type:inline-size}
+@container (min-width:265px) {
+  .tree-meta .current-label {display:inline-block}
+  .tree-meta:has(.current-label) .icon {display:none}
+}
+.log-cell.hash {font-family:var(--mono)}
+.commit-row.my-commit:not(.selected) .message {font-weight:400}
+.my-commit .author::after {content:'Me'; margin-left:6px; font:600 10px var(--ui); padding:0 4px 1px; background:var(--accent-soft); border-radius:3px}
+.log-footer {white-space:nowrap; overflow:hidden; background:var(--panel); border-top:1px solid var(--line)}
+#log-count {overflow:hidden; text-overflow:ellipsis}
+.log-context {margin-left:auto; min-width:0; gap:8px; display:flex; align-items:center; color:var(--muted)}
+.log-context code {min-width:0; color:var(--accent)}
+.log-context > span {flex:none}
+.log {container-type:inline-size}
+@container (max-width:520px) { .log-context {display:none} }
+.log-load {font-size:11px}
+.ref.branch {color:var(--mint); background:var(--diff-add-bg)}
+.ref.branch .icon {color:inherit}
+.selected .file-name {color:var(--accent)}
+.hunk-header .btn {font-weight:500}
+.hunk-header .btn .icon {color:inherit}
+.image-viewport {background:conic-gradient(var(--chrome) 25%,var(--panel) 0 50%,var(--chrome) 0 75%,var(--panel) 0) 0 0 / 18px 18px}
+.image-size {padding:4px 10px; background:var(--panel); color:var(--quiet); font:11px var(--mono); border-top:1px solid var(--line)}
+.image-size span {float:right}
+.image-message {background:var(--canvas)}
+/* The switcher uses cached project details. The narrow hover submenu keeps its own sizing. */
+.popover.project-menu:has(> #project-options) {width:min(696px,calc(100vw - 12px));max-width:none;max-height:min(78dvh,650px);padding:8px;overflow:hidden;display:flex;flex-direction:column}
+.popover.project-menu > .search {margin:3px 4px 7px;flex:none;min-height:33px}
+#project-options {overflow:auto;overscroll-behavior:contain;min-height:0}
+#project-options :is(.project-columns,.project-option) {display:grid;gap:10px;align-items:center;padding:7px 10px}
+#project-options .project-columns {grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) 81px 76px;padding-left:51px;color:var(--quiet);font-size:11px;font-weight:600;border-bottom:1px solid var(--line);margin-bottom:2px}
+#project-options .project-option {grid-template-columns:31px minmax(0,1.45fr) minmax(0,1fr) 81px 76px;min-height:52px}
+#project-options .project-option.current:not(:focus-visible) {background:transparent}
+#project-options .project-option:is(:hover,:focus-visible) {background:var(--selected)}
+.project-initials {width:30px;height:30px;display:grid;place-content:center;background:var(--accent-soft);color:var(--accent);font:600 13px var(--mono);border-radius:6px}
+.project-option:nth-child(3n+1) .project-initials {color:var(--mint);background:var(--diff-add-bg)}
+.project-option:nth-child(3n+2) .project-initials {color:var(--ref-tag-text);background:var(--ref-tag-bg)}
+.project-name,.project-branch,.project-sync {display:flex;align-items:center;gap:6px;min-width:0}
+.project-name {color:var(--text)}
+.project-name .badge {background:var(--accent-soft);color:var(--accent);font-size:10px}
+.project-branch,.project-files,.project-sync {font-size:12px}
+.project-sync .icon {color:var(--mint)}
+.project-summary {border-top:1px solid var(--line);font-size:11px;color:var(--quiet);padding:8px 10px 2px}
+.popover:has(> #project-options) > .pop-item {flex:none}
+@media(max-width:560px) {
+  #project-options .project-columns {grid-template-columns:1fr;padding-left:7px}
+  #project-options .project-columns span:not(:first-child),.project-initials {display:none}
+  #project-options .project-option {grid-template-columns:minmax(0,1fr) auto;gap:3px 6px}
+  .project-files {grid-column:2;grid-row:1}
+  .project-sync {grid-column:2;grid-row:2}
+}
+@media(min-width:1151px) {
+  .resizable-workspace.log-workspace {--default-left:272px;--default-right:314px}
+  .resizable-workspace.changes-workspace {--default-left:300px}
+  .resizable-workspace.master-workspace:has(.worktree-list) {--default-left:280px}
+}
+.worktree-list {container: worktrees / inline-size}
+.worktree-list .pane-title {gap:5px;padding-inline:8px}
+@container worktrees (max-width:224px) {
+  .worktree-list [data-action=worktree-prune] .label {display:none}
+  .worktree-list .pane-title {gap:3px;padding-inline:4px}
+}
+@container worktrees (max-width:178px) {
+  .worktree-list .pane-title > :is(svg,.badge) {display:none}
+  .worktree-list .pane-title strong {overflow:hidden;text-overflow:ellipsis}
+  .worktree-list .master-row {flex-wrap:wrap}
+}
+.worktree-list .master-row {padding:12px 8px;border-bottom:1px solid var(--line)}
+.worktree-list .master-row.selected .badge {color:var(--accent);background:var(--raised)}
+.worktree-list .master-row small:not(.badge) {font:11px var(--mono)}
+.tree-foot {padding:8px 12px; color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
+.worktree-details {padding:16px 22px;container-type:inline-size}
+.worktree-details .detail-heading {background:none;padding:0 0 16px;border-bottom:1px solid var(--line)}
+.worktree-details .button-group {margin-top:15px;gap:9px}
+.worktree-details .button-group .btn {height:31px}
+.worktree-details .btn[data-action^="worktree-folder:"] {border:1px solid var(--raised-line)}
+.worktree-details .btn[data-action="worktree-remove"] {color:var(--red)}
+.tree-line,.tree-reason {display:flex;align-items:center;gap:9px}
+.tree-path {color:var(--muted)}
+.tree-path code,.tree-revision p {overflow-wrap:anywhere}
+.tree-revision .ref {max-width:none;font-size:12px}
+.tree-revision {padding:16px 0 7px;border-bottom:1px solid var(--line)}
+.tree-oid {margin-left:auto;color:var(--accent)}
+.tree-local {padding:16px 0 7px}
+.tree-reason {color:var(--muted)}
+.tree-file {border-bottom:1px solid var(--line);min-height:35px;font-size:12px}
+.tree-kind {color:var(--accent)}
+.tree-meter {height:5px;width:74px;display:flex;gap:2px;flex:none}
+.tree-meter i:first-child {background:var(--mint)}
+.tree-meter i:last-child {background:var(--red)}
+.tree-more {color:var(--accent);margin-top:8px}
+@container (max-width:380px) {
+  .tree-meter {display:none}
+  .tree-path {align-items:flex-start;gap:4px}
+}

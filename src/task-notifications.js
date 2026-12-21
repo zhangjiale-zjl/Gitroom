@@ -9,7 +9,15 @@ function taskDuration(milliseconds) {
   return `${Math.floor(seconds / secondsPerMinute)}m ${seconds % secondsPerMinute}s`;
 }
 
-export function createTaskNotifications(icon, esc) {
+// A percentage describes a single Git phase. Never infer progress from elapsed time.
+export function parseTaskProgress(text) {
+  const pattern = /(?:^|[\r\n])(?:remote: )?([^%:\r\n]{1,60}):\s*(100|\d{1,2})%\s*\(\d+\/\d+\)/g;
+  let current;
+  for (const match of text.matchAll(pattern)) current = {phase:match[1].trim(), percent:Number(match[2])};
+  return current;
+}
+
+export function createTaskNotifications(icon, esc, openTask) {
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'notifications-toggle';
@@ -26,10 +34,14 @@ export function createTaskNotifications(icon, esc) {
       <span class="spacer"></span>
       <button type="button" class="btn" id="clear-finished">Clear finished</button>
       <button type="button" class="icon-btn" aria-label="Collapse notifications" title="Collapse notifications">
-        ${icon('chevron', 'sm')}
+        ${icon('close', 'sm')}
       </button>
     </header>
-    <div class="task-list" role="list" aria-label="Git tasks"></div>`;
+    <div class="task-totals" aria-live="polite"></div>
+    <div class="task-list" role="list" aria-label="Git tasks"></div>
+    <footer><button type="button" class="btn">${icon('console','sm')}Open console</button></footer>`;
+  const totals = panel.querySelector('.task-totals');
+  panel.querySelector('footer button').onclick = () => {show(false);openTask();};
   const list = panel.querySelector('.task-list');
   const clear = panel.querySelector('#clear-finished');
   const collapse = panel.querySelector('.icon-btn');
@@ -55,6 +67,8 @@ export function createTaskNotifications(icon, esc) {
     button.innerHTML = `${icon('bell', 'sm')}<span class="task-summary ellipsis">${esc(summary)}</span>
       ${count ? '<span class="task-progress" aria-hidden="true"></span>' : ''}${badge}`;
     clear.disabled = !finished.length;
+    const failed = finished.filter(item => item.error).length;
+    totals.textContent = count+' active · '+(finished.length-failed)+' completed · '+failed+' failed';
   }
 
   function updateElapsed() {
@@ -66,6 +80,7 @@ export function createTaskNotifications(icon, esc) {
     panel.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
     if (open) {
+      panel.style.top = document.querySelector('.navigation').getBoundingClientRect().bottom+'px';
       unread = 0;
       list.scrollTop = 0;
       updateStatus();
@@ -86,12 +101,33 @@ export function createTaskNotifications(icon, esc) {
         ${task.error ? `<div class="task-error">${esc(task.error)}</div>` : ''}
       </div>`;
     task.row.querySelector('.task-heading').append(task.elapsed);
+    if(running) {
+      task.progress = task.row.querySelector('[role=progressbar]');
+      task.caption = document.createElement('div');
+      task.caption.className = 'task-caption';
+      task.progress.before(task.caption);
+    }
+    if(task.origin) {
+      const tools = document.createElement('div');
+      tools.className = 'task-tools';
+      const add = (label, inspect) => {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'btn';
+        action.textContent = label;
+        action.onclick = () => {show(false);openTask(task,inspect);};
+        tools.append(action);
+      };
+      if(task.error && task.inspect) add('Inspect files',true);
+      add('View log',false);
+      task.row.querySelector('.task-body').append(tools);
+    }
     announcement.textContent = `${task.label} · ${task.project} · ${task.status}`;
   }
 
-  function start(label, project, detail, { queued = false, expand = false } = {}) {
+  function start(label, project, detail, { queued = false, expand = false, origin, sessionId, inspect } = {}) {
     const task = {
-      label, project, detail, status: queued ? 'Queued' : 'Running', started: performance.now(),
+      label, project, detail, origin, sessionId, inspect, status: queued ? 'Queued' : 'Running', started: performance.now(),
       row: document.createElement('div'), elapsed: document.createElement('span'),
     };
     task.row.className = 'task-row';
@@ -124,6 +160,17 @@ export function createTaskNotifications(icon, esc) {
     }
 
     return {
+      progress(text) {
+        const current = parseTaskProgress(text);
+        if(!current || !pending.has(task) || !task.progress) return;
+        const {phase,percent} = current;
+        const description = phase + ' · ' + percent + '%';
+        if(task.caption.textContent === description) return;
+        task.caption.textContent = description;
+        task.progress.setAttribute('aria-valuenow',String(percent));
+        task.progress.setAttribute('aria-valuetext',description);
+        task.progress.style.setProperty('--phase-progress',percent+'%');
+      },
       running() {
         task.status = 'Running';
         list.prepend(task.row);

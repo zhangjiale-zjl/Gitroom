@@ -74,6 +74,8 @@ pub enum Action {
         branch: String,
         target: String,
         set_upstream: bool,
+        #[serde(default)]
+        skip_hooks: bool,
         source_tip: Option<String>,
         lease: Option<String>,
     },
@@ -171,7 +173,7 @@ fn reference(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-fn oid(value: &str) -> Result<&str> {
+pub(crate) fn oid(value: &str) -> Result<&str> {
     if value.len() != 40 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("Expected a full commit hash.".into());
     }
@@ -360,7 +362,7 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
         } => branch_deletion(reader, &branch, remote.as_deref(), force_tip.as_deref())?,
         Action::BranchBatch { .. } => return Err("Invalid branch batch.".into()),
         Action::Fetch { remote, prune } => {
-            let mut args = vec!["fetch"];
+            let mut args = vec!["fetch", "--progress"];
             if prune {
                 args.push("--prune");
             }
@@ -371,7 +373,7 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
             Invocation::new(args)
         }
         Action::Pull { remote, branch } => {
-            let mut args = vec!["pull", "--ff-only"];
+            let mut args = vec!["pull", "--ff-only", "--progress"];
             if let Some(remote) = remote.as_deref() {
                 args.push(name(remote)?);
                 if let Some(branch) = branch.as_deref() {
@@ -385,6 +387,7 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
             branch,
             target,
             set_upstream,
+            skip_hooks,
             source_tip,
             lease,
         } => {
@@ -416,7 +419,10 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
                         .map(|expected| format!("--force-with-lease={destination}:{expected}"))
                 })
                 .transpose()?;
-            let mut args = vec!["push", "--no-follow-tags"];
+            let mut args = vec!["push", "--no-follow-tags", "--progress"];
+            if skip_hooks {
+                args.push("--no-verify");
+            }
             if let Some(lease) = lease_arg.as_deref() {
                 args.push(lease);
             }
@@ -818,7 +824,7 @@ pub fn run(
     Ok(0)
 }
 
-fn git_command(path: &Path) -> Command {
+pub(crate) fn git_command(path: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(path)

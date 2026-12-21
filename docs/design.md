@@ -14,7 +14,20 @@ Windows 桌面版首次关闭主窗口时，在跟随工作台主题的对话框
 
 Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…** 打开同一设置窗口。左侧 **Appearance & Behavior** 下有 **Appearance** 和 **System Settings** 两页。前者选择主题，后者设置关闭窗口的方式与是否每次询问。可按名称或关键词筛选页面，切页时保留待应用的选择。**Apply** 应用并留在窗口，**OK** 应用并关闭，**Cancel**、**Esc** 和右上角的 **×** 放弃尚未应用的修改。托盘菜单中的 **Quit Gitroom** 直接退出应用。
 
-浏览器原型在 `Sample mode` 中提供 `relay-engine`、`orbit-dashboard`、`fjord-cli` 三个示例仓库。目录选择和路径输入可登记新项目，仓库操作、命令回显和远端计数更新都作用于示例数据。项目历史、打开的项目、仓库状态、分支树布局与收藏、面板尺寸、Log 列布局、搜索历史、Changed files 分组和主题偏好保存在浏览器 `localStorage` 中。实际仓库读写、远端通信和 Git Hooks 由桌面版负责。
+浏览器原型在 `Sample mode` 中提供 `relay-engine`、`orbit-dashboard`、`fjord-cli` 三个示例仓库。目录选择和路径输入可登记新项目，仓库操作、命令回显和远端计数更新都作用于示例数据。项目历史、打开的项目、仓库状态、分支树布局与收藏、面板尺寸、Log 列布局、搜索历史、Changed files 分组和主题偏好保存在浏览器 `localStorage` 中。桌面版与 VS Code 扩展通过 Rust 引擎操作本地仓库、访问远端和运行 Git Hooks。
+
+## 桌面版与 VS Code 的仓库操作
+
+| 入口 | 交互与数据范围 |
+| --- | --- |
+| 项目标签旁的加号 | 按名称、路径或分支过滤已打开项目和最近项目。分支、修改文件数与上游同步计数取各仓库最后一次有效状态。打开菜单只读取缓存，尚未加载的字段显示破折号。 |
+| Log → Annotate | 从文件右键菜单或文本 Diff 工具栏进入。选中行可打开来源提交、查看上一版本或返回。Git 返回改名前的路径时沿该路径读取。删除文件从第一父提交读取。 |
+| Changes | 按路径和跟踪状态筛选，临时展开匹配目录。清空筛选时恢复目录布局。筛选期间禁用全部暂存和全部取消暂存，提交始终使用完整索引，并提示隐藏的暂存文件数。 |
+| Push | Files 按目录展示上次获取的远端目标到推送源的净差异，Commits 展示提交。Force Push 绑定已核对的远端提交。Run Git hooks 默认启用，选项只控制当次推送。 |
+| Worktrees | 读取选中且属于当前仓库的已登记工作树。详情展示分支、最近提交、锁定原因和工作区文件。文件每批显示 60 项，合计包含全部文件的暂存与未暂存行数。 |
+| 图片 Diff | Log、Changes 与 Stashes 并排展示图片，提供自适应和原始比例。各侧标注格式、大小及像素尺寸，透明区域使用棋盘格。 |
+
+行级追溯按需执行 `git blame --incremental`，按连续行段返回来源提交及父版本路径。文件须为已提交的 UTF-8 普通文本，最大 2 MiB、最多 30,000 行，Git 输出上限为 12 MiB。浏览提交和切换文件时无需计算行级作者。
 
 ## 界面和交互
 
@@ -27,25 +40,25 @@ Gitroom 品牌菜单、仓库选择页和托盘右键菜单中的 **Settings…*
 | 布局 | Log 的 Branches 停靠在 CSS Grid 左侧，收起后保留 28px 的 `> Branches` 竖条。展开或收起会重排中间的 Commit 列表与 Diff。视口宽度大于 480px 时 Inspector 停靠在右侧，面板分隔线可拖动或聚焦后用方向键调节。在 481–840px 范围内，中栏最少保留 190px。480px 及以下，Log 的 Inspector 和其他视图的侧栏使用浮层抽屉。Log 的列标题可拖动重排，列边界可调宽。 |
 | Changes | 左侧的 Staged 和 Unstaged 各自以可折叠的目录树显示，标题右侧的文件夹按钮切换分组和平铺。布局按项目保存，暂存和未暂存的目录折叠状态独立。Diff 导航选择文件时展开所在目录。两组可批量暂存或取消，部分暂存文件同时出现在两组。Diff 按分组对比 HEAD → Index 或 Index → Working tree，每个 Hunk 可独立暂存。 |
 | Commit | 右栏显示目标分支、已暂存文件数和项目内草稿。Commit 或 `Ctrl+Enter` 将暂存 Hunk 写入新提交，刷新 Log、Ahead 和变更数，清空草稿，并记录命令与结果。部分提交后，未暂存 Hunk 保留在工作区。 |
-| Diff | 文件按钮显示文件名和序号，可在浮层菜单按名称和路径选择文件。Hunk 工具栏的 `↑ / ↓` 切换改动块，在文件边界单击滚到边缘、双击切换相邻文件。窄画布自动使用 Unified，支持手动选择 Split / Unified 和横向滚动。Log 嵌入 Diff 折叠为单行工具栏以释放 Commit 列表空间。浮窗可折叠为可拖动的标题栏。全屏或最大化时拖动标题栏可恢复为浮窗并继续移动。文件列表双击以浮窗 Split 打开所选文件。 |
+| Diff | 文件按钮显示文件名和序号，可在浮层菜单按名称和路径选择文件。Hunk 工具栏的 `↑ / ↓` 切换改动块，在文件边界单击滚到边缘、双击切换相邻文件。默认使用 Split，支持切换到 Unified 和横向滚动。Log 嵌入 Diff 折叠为单行工具栏以释放 Commit 列表空间。浮窗可折叠为可拖动的标题栏。全屏或最大化时拖动标题栏可恢复为浮窗并继续移动。文件列表双击以浮窗 Split 打开所选文件。 |
 | Stashes / Shelf | 左侧切换 Stashes 和 Shelf，选择条目或保存当前改动。右侧显示条目的分支、日期、文件列表和 Diff。Stash 提供 Apply、Pop、Branch、Drop，Shelf 提供 Unshelve、Rename、Delete。与工作区 Hunk 重叠时，回显失败并保留两份改动。 |
 | Worktrees | 左侧列出 Current / Linked 工作树、分支和路径，提供创建与 Prune。右侧显示路径、分支、工作区和锁定状态，提供 Open as project、Lock / Unlock、Remove 和 Submodules。 |
-| Notifications | 右下角的铃铛展开任务面板，显示项目、操作目标、任务状态和用时。桌面版记录分支切换、创建、重命名、删除、工作树移除、Fetch、Pull 和 Push。面板保留本次会话最近 24 条结果，Clear finished 清空已结束的任务。 |
+| Notifications | 右下角的铃铛打开右侧任务面板，显示仓库、操作目标、进度、结果和用时。Git 提供进度时显示百分比。可打开任务所属仓库的 Console，工作树移除受阻时可查看文件。保留最近 24 条已结束任务，Clear finished 清空已结束的任务。 |
 | Console | 底部抽屉默认收起，支持拖动调高。每个项目在当前浏览器会话中维护独立的 Console 标签卡、输出和输入历史。单击关闭按钮或用鼠标中键点击标签卡任意区域可关闭会话，新会话复用最小可用编号。输入 `help`、`clear`、`git status`、`git branch [-a]`、`git log [--oneline]`、`git diff [--staged]` 后即时回显。UI 操作写入活跃会话，命令失败展示退出状态。 |
 | 设置与主题 | 在 Settings → Appearance & Behavior → Appearance 选择 System、Light 或 Dark。默认 System 实时跟随系统，Light 和 Dark 固定配色。桌面端在 `workspaces.json` 的 `state.theme` 保存主题。浏览器原型在 `gitroom-prototype:projects` 的 `theme` 字段保存主题，在 `gitroom-prototype:window-close` 保存 System Settings 页的示例退出偏好。 |
 | 视觉与无障碍 | Light 使用中性灰白层级和深色主按钮，Dark 使用石墨灰层级和浅色主按钮。两套配色涵盖 Ref 胶囊、Commit 行、Diff 与语法高亮、图谱、浮层、表单及 Console。主题选项提供配色预览、文字和原生单选状态。Diff 文件选择浮层分层显示文件名和目录，勾选表示当前文件。数字与行号等宽对齐，控件提供可见焦点和可访问名称。 |
 
 ### 主题与视觉
 
-| 界面层级 | Light | Dark |
-| --- | --- | --- |
-| Log 和代码画布 | `#ffffff` | `#141414` |
-| 顶栏、导航和状态栏 | `#f4f4f5` | `#191919` |
-| 侧栏和详情 | `#fafafa` | `#1c1c1c` |
-| 浮层和弹窗 | `#ffffff`，带柔和阴影 | `#232323` |
-| 主按钮 | `#171717` 底、白字 | `#ededed` 底、深色文字 |
+蓝底双门与分支节点构成 Gitroom 标识。桌面程序、系统托盘、插件和工作台左上角使用同一图案。仓库标签、分支树和同步操作保留各自的功能图标。
 
-分隔线、悬停和选中态使用当前主题的中性色。Ref 用灰色区分 HEAD 与普通引用，Tag 使用暖色。Diff 用增删符号、整行底色和行内高亮表达差异，语法色与图谱线条随画布配色切换。
+| 区域 | 浅色 | 深色 |
+| --- | --- | --- |
+| Log 和代码画布 | `#ffffff` | `#1e2229` |
+| 顶栏、导航和状态栏 | `#f4f6fa` | `#292e36` |
+| 侧栏和详情 | `#f8f9fc` | `#24282f` |
+| 浮层和弹窗 | `#ffffff` | `#292e36` |
+| 主按钮 | `#315ece` 底、白字 | `#3766d1` 底、白字 |
 
 `<html>` 的 `data-theme-mode` 标记所选模式，`data-theme` 标记实际配色。页面同步更新 CSS 的 `color-scheme` 与同名 `meta`，原生滚动条和下拉选框也使用当前配色。System 监听 `prefers-color-scheme` 的变化，设置页保留 System 选中状态。
 

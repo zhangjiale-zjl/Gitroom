@@ -1,0 +1,98 @@
+.dialog:has(#annotate-view) {
+  width: min(1160px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+}
+.dialog:has(#annotate-view) .dialog-content { padding: 0 }
+#annotate-view {
+  --gutter-width: clamp(150px, 24vw, 248px);
+  display: flex;
+  flex-direction: column;
+  height: min(740px, calc(100dvh - 76px));
+  background: var(--canvas);
+  color: var(--text);
+}
+.annotation-tools, .annotation-head, .annotation-details {
+  flex: none;
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.annotation-tools .btn, .annotation-details .btn { font-size: 12px }
+.annotation-path { color: var(--text) }
+.annotation-rev { color: var(--graph-blue) }
+.annotation-body { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.annotation-body .empty { flex: 1; padding: 16px; overflow-wrap: anywhere }
+.annotation-head {
+  padding: 7px 0;
+  gap: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+  font-weight: 600;
+}
+.annotation-head span { padding-left: 12px }
+.annotation-head span:first-child { width: var(--gutter-width) }
+.annotation-code { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable }
+.annotation-code:focus-visible { outline-width: 1px }
+.annotation-rows { min-width: 100%; width: max-content }
+.annotation-line {
+  height: var(--annotation-height);
+  display: flex;
+  align-items: stretch;
+  font-size: 12px;
+  line-height: var(--annotation-height);
+}
+.annotation-origin {
+  flex: none;
+  position: sticky;
+  left: 0;
+  width: var(--gutter-width);
+  padding-inline: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  background: var(--panel);
+  border-right: 3px solid var(--origin);
+  cursor: default;
+  user-select: none;
+}
+.annotation-origin code, .annotation-details code, .annotation-details .btn { color: var(--graph-blue) }
+.annotation-details .btn .icon { color: inherit }
+.annotation-number {
+  width: 58px;
+  padding-right: 15px;
+  text-align: right;
+  font-family: var(--mono);
+  color: var(--quiet);
+  user-select: none;
+}
+.annotation-text { white-space: pre; user-select: text; padding-right: 20px; tab-size: 4 }
+.annotation-line.related { background: var(--branch-highlight) }
+.annotation-line.related .annotation-origin { color: var(--graph-blue); font-weight: 600 }
+.annotation-line:hover { background: var(--hover) }
+.annotation-line[aria-selected=true], .annotation-line[aria-selected=true] .annotation-origin {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+.annotation-line[aria-selected=true] .annotation-origin { box-shadow: inset 2px 0 var(--focus) }
+.annotation-details { padding-block: 12px; color: var(--text) }
+.annotation-details .avatar { flex: none }
+.annotation-source { flex: 1; min-width: 0; display: grid; gap: 4px }
+.annotation-source small { font-size: 12px; color: var(--muted) }
+.annotation-status { color: var(--muted); overflow-wrap: anywhere }
+@media(max-width: 520px) {
+  #annotate-view { --gutter-width: 86px }
+  .annotation-origin { padding-inline: 8px }
+  .annotation-origin .ellipsis, .annotation-details .avatar { display: none }
+  .annotation-tools, .annotation-details { gap: 4px; padding: 5px }
+  .annotation-number { width: 42px; padding-right: 6px }
+  .annotation-tools .btn { padding-inline: 4px }
+  .annotation-status { font-size: 11px }
+}

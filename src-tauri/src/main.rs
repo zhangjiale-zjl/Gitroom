@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(any(feature = "engine", test))]
+mod annotate;
 mod commands;
 #[cfg(feature = "desktop")]
 mod desktop;

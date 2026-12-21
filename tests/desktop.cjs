@@ -18,6 +18,12 @@ if (process.platform === 'win32' && !interactive && !isolatedDesktop) {
   if (runner.error) throw runner.error;
   process.exit(runner.status ?? 1);
 }
+if (process.platform === 'win32') {
+  execFileSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', path.join(__dirname, 'windows-icon.ps1'), '-Executable', exe,
+  ], { windowsHide: true, stdio: 'inherit' });
+}
 const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gitroom-acceptance-'));
 // A real repository may legitimately share a name with a browser demo.
 const repo = path.join(base, 'relay-engine');
@@ -397,6 +403,9 @@ async function run() {
     await markedAsMine(true);
     console.log('PASS status bar and My commits follow local identity, config edits and inherited Git author fields');
 
+    const brandWidth = 64;
+    await until(() => evaluate('document.querySelector("#brand-icon")?.naturalWidth===' + brandWidth), 'Gitroom titlebar PNG');
+    assert.ok(await evaluate('!!document.querySelector(".log-context")'));
     const dockToggle = '#diff-dock [data-action="diff-collapse"]';
     await click(dockToggle);
     await evaluate(`(() => {
@@ -618,6 +627,28 @@ async function run() {
     await click('#popover [title="docs/notes.txt"]');
     await waitText('#commit-files [data-action="file:commit:docs/notes.txt"].selected', 'notes.txt');
     await assertChangedFiles(stats);
+    const note = '[data-action="file:commit:docs/notes.txt"]';
+    await click(note);
+    await click('#diff-dock [data-action="annotate"]');
+    const firstLine = '#annotate-view [data-annotate-line="1"]';
+    const annotationAction = key => '#annotate-view [data-annotate="' + key + '"]';
+    await waitText(firstLine,'new note');
+    await click(firstLine);
+    await click(annotationAction('previous'));
+    await waitText(firstLine,'old note');
+    await click(annotationAction('back'));
+    await waitText(firstLine,'new note');
+    await click(annotationAction('close'));
+    await click(note,1,0,'right');
+    await click('#popover [data-action="annotate"]');
+    const anchorLine = '#annotate-view [data-annotate-line="3"]';
+    await waitText(anchorLine,'anchor');
+    await click(anchorLine);
+    await click(annotationAction('show'));
+    await waitText('.commit-detail h1','File statistics baseline');
+    await click('[data-action="commit:' + statsHead + '"]');
+    await assertChangedFiles(stats);
+    console.log('PASS line history follows a previous revision and jumps to the selected line author in Log');
     await click('[data-action="file:commit:renamed.txt"]');
     await waitText('#diff-dock-columns', 'No textual changes');
     await assertChangedFiles(stats);
@@ -682,6 +713,11 @@ async function run() {
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".project-tab"), tab=>tab.dataset.tabId)'), [current]);
     await click('#project-add');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#project-options .project-option"), item=>item.dataset.action)'), ['project:'+current]);
+    await waitText('#project-options .project-branch','main');
+    await waitText('#project-options .project-files','1 file');
+    await call('Input.insertText', {text:'main'});
+    await waitText('#project-options .project-option','relay-engine');
+    console.log('PASS project overview searches cached branches and reports local changes');
     await click('#project-add');
     const migrated=readPrefs();
     assert.equal(migrated.project,current);
@@ -733,7 +769,18 @@ async function run() {
       document.querySelector('#operation-form [name=remote]').value,
       document.querySelector('#operation-form [name=target]').value
     ]`), ['origin','main']);
-    await waitText('#push-preview', 'Desktop verified commit');
+    await waitText('#push-commits', 'Desktop verified commit');
+    await waitText('#push-submit', 'Push 1 commit');
+    assert.equal(await evaluate('document.querySelector("#push-files-tab").getAttribute("aria-selected")'), 'true');
+    await assertDirectoryStats('#push-total', [1, 1]);
+    await click('#push-files-list .push-file[title="engine file.txt"]');
+    await waitText('#push-file-diff', '+updated first hunk');
+    assert.equal(await evaluate('document.querySelector("#push-file-diff").textContent.includes("updated second hunk")'), false);
+    await click('#push-file-back');
+    await click('#push-commits-tab');
+    await waitText('#push-commits:not([hidden])', 'Desktop verified commit');
+    await click('#push-files-tab');
+    await waitText('#push-files:not([hidden])', 'engine file.txt');
     await click('#push-submit');
     await until(
       () => git(remote, 'log', '-1', '--format=%s').trim() === 'Desktop verified commit',
@@ -843,9 +890,69 @@ async function run() {
     await checkLocalLines('working',nested,[1,0]);
     const nestedTotals = [1, 0];
     const generatedTotals = [generatedFileCount * generatedLines + nestedTotals[0], 0];
-    await assertDirectoryStats(directory('index','generated'), nestedTotals);
+    await waitText(directory('index','generated/nested'), 'generated / nested');
+    await assertDirectoryStats(directory('index','generated/nested'), nestedTotals);
     await assertDirectoryStats(directory('working','generated'), generatedTotals);
     await assertDirectoryStats(directory('working','generated/nested'), nestedTotals);
+    async function verifyChangeFilters() {
+      const scope = value => actionSelector('change-scope:' + value);
+      const count = value => value.toLocaleString('en-US');
+      const totalPaths = await evaluate(`Number(document.querySelector('#tab-changes .badge').textContent)`);
+      const matches = value => waitText('#change-matches', count(value) + ' / ' + count(totalPaths));
+      const samplePrefix = 'build-133';
+      const sample = Array.from({length:generatedFileCount}, (_, i) => generatedName(i)).filter(name => name.startsWith(samplePrefix));
+      const downCode = 40, escapeCode = 27;
+      await click('#change-search');
+      await call('Input.insertText', {text:'GENERATED\\' + samplePrefix.toUpperCase()});
+      await matches(sample.length);
+      assert.equal(await evaluate('document.activeElement.id'), 'change-search');
+      await waitText('#change-hidden-count', count(totalPaths - sample.length) + ' hidden');
+      await assertDirectoryStats(directory('working','generated'), [generatedLines * sample.length, 0]);
+      await assertDirectoryStats('[data-change-summary="working"]', [generatedLines * sample.length, 0]);
+      assert.equal(await evaluate(`document.querySelectorAll('#left-panel .file-row mark').length`), sample.length);
+      await waitText('#diff-dock .diff-file-number', '1 / ' + sample.length);
+      for (const action of ['stage-all', 'unstage-all']) {
+        assert.ok(await evaluate(`(() => {
+          const button = document.querySelector(${JSON.stringify(actionSelector(action))});
+          return button.disabled && button.title.includes('Clear filters');
+        })()`));
+      }
+      await click(scope('tracked'));
+      await matches(0);
+      await waitText('#diff-dock', 'No matching changes');
+      assert.equal(await evaluate('document.querySelectorAll("#left-panel .file-row").length'), 0);
+      await click(scope('untracked'));
+      await matches(sample.length);
+      await waitText('#commit-filter-note', 'hidden staged');
+      assert.equal(await evaluate('document.querySelector("#commit-form button[type=submit]").disabled'), false);
+      await click('#diff-dock [data-action="diff-files"]');
+      assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#popover [data-action^="select-diff-file:"]'), row => row.title)`),
+        sample.map(name => 'generated/' + name));
+      await menuKey('Escape',escapeCode);
+      await click(actionSelector('clear-change-search'));
+      assert.ok(await evaluate(`document.querySelector('#left-panel [data-change-files="working"] gitroom-change-list') !== null`));
+      assert.equal(await evaluate(`document.querySelector('#left-panel [data-change-files="index"]').childElementCount`), 0);
+      await call('Input.insertText', {text:'nested/shared.txt'});
+      await matches(0);
+      await click(scope('tracked'));
+      await matches(1);
+      await checkLocalLines('index',nested,nestedTotals);
+      await checkLocalLines('working',nested,nestedTotals);
+      await click(actionSelector('file:index:' + nested));
+      await menuKey('ArrowDown',downCode);
+      assert.equal(await evaluate("document.activeElement.dataset.action"), 'file:working:' + nested);
+      await click(actionSelector('clear-change-filters'));
+      assert.ok(await evaluate(`document.querySelector('#change-search').value === '' &&
+        document.querySelector('[data-action="change-scope:all"]').getAttribute('aria-pressed') === 'true' &&
+        !document.querySelector('[data-action="stage-all"]').disabled && !document.querySelector('[data-action="unstage-all"]').disabled`));
+      await call('Input.insertText', {text:'nonexistent-path.cmake'});
+      await matches(0);
+      await menuKey('Escape',escapeCode);
+      assert.ok(await evaluate('document.activeElement.id === "change-search" && !document.activeElement.value'));
+      await assertDirectoryStats(directory('working','generated'), generatedTotals);
+    }
+    await verifyChangeFilters();
+    console.log('PASS Changes filters paths and tracking state, highlights matches, protects bulk actions and navigates both sides');
     await click(actionSelector('change-directories:collapse'));
     await waitText(expanded('index','generated',false),'generated');
     await waitText(expanded('working','generated',false),'generated');
@@ -956,20 +1063,50 @@ async function run() {
       }, 'push preview shows the reviewed remote tip');
       await waitText('#tree-items','review');
       await open();
+      await waitText('#push-preview','No local tracking reference');
       assert.equal(await evaluate('document.querySelector("[data-action=push-force-review]").disabled'),true);
       await click(actionSelector('close-dialog'));
       assert.equal(readTarget(),'');
       await open();
       await click('#push-submit');
       await until(() => readTarget()===start,'push to an alternate remote and target');
+      await openAtTip(start);
+      await waitText('#push-files','No file differences');
+      await waitText('#push-commits','No commits to push');
+      await click(actionSelector('close-dialog'));
       git(repo,'push','review','HEAD:'+targetRef);
       git(repo,'fetch','review');
       await until(() => evaluate(`!!document.querySelector(${JSON.stringify(actionSelector('branch:remote:review:'+target))})`),'review branch tracked');
       await openAtTip(primary);
       await waitText('#push-preview','remote-only');
+      // The proposed source predates both remote commits. Transient edits in the added
+      // file cancel out: compare the two trees, not the sum of the intervening patches.
+      const [notesAdded,notesRemoved]=stats['docs/notes.txt'];
+      const [engineLines]=stats['engine file.txt'];
+      const [,restoredLines]=stats['gone.txt'];
+      await assertDirectoryStats('#push-files summary[title="docs"]',[notesRemoved,notesAdded]);
+      await assertDirectoryStats('#push-total',[notesRemoved+restoredLines,notesAdded+engineLines]);
+      await assertDirectoryStats('#push-files .push-file[title="engine file.txt"]',[0,engineLines]);
+      await click('#push-files .push-file[title="docs/notes.txt"]');
+      await waitText('#push-file-diff','+old note');
+      await waitText('#push-file-diff','-new note');
+      await click('#push-file-back');
+      await click('#push-files [data-action="details-directories:collapse"]');
+      await assertDirectoryStats('#push-files .path-details:not([open]) > summary[title="docs"]',[notesRemoved,notesAdded]);
+      await click('#push-files [data-action="details-directories:expand"]');
+      await click('#push-commits-tab');
+      await waitText('#push-commits:not([hidden])','Remote only');
+      await waitText('#push-commits:not([hidden])','Desktop verified commit');
+      console.log('PASS Push previews net file totals, directory grouping and patches from remote tip to source');
       assert.ok(await evaluate('document.querySelector("#operation-form optgroup[label=\'team/\']")?.textContent.includes("review")'));
+      const hooks = '#dialog [name=runHooks]';
+      assert.ok(await evaluate(`document.querySelector(${JSON.stringify(hooks)}).checked`));
+      await click(hooks);
       await forceReview();
+      await waitText('#dialog','hook will be skipped');
       await click(actionSelector('push-back'));
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(hooks)}).checked`),false);
+      await click(hooks);
       assert.equal(await evaluate('document.querySelector("#operation-form [name=target]").value'),target);
       await forceReview();
       await waitText('#dialog',primary.slice(0,12));
@@ -1446,6 +1583,18 @@ async function run() {
       await requestRemoval();
       await submit();
       await waitText(removal + '[data-status=failed] .task-error', 'git worktree');
+      assert.ok(await evaluate(`(() => {
+        const pane=document.querySelector('#notifications').getBoundingClientRect();
+        const nav=document.querySelector('.navigation').getBoundingClientRect();
+        return Math.abs(pane.right-innerWidth)<=1 && Math.abs(pane.top-nav.bottom)<=1;
+      })()`));
+      await waitText(removal+' .task-tools','View log');
+      await click(removal+' .task-tools button');
+      await waitText('#worktree-summary .tree-file', 'untracked.txt');
+      await waitText('#worktree-summary .tree-local .plus','+1');
+      await waitText('#worktree-summary .tree-revision', 'linked');
+      assert.equal(await currentTab(),current);
+      console.log('PASS right-side notification opens the failed worktree with per-file line counts');
       assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve local changes');
       await exists(worktreeRow);
       fs.unlinkSync(marker);
@@ -1833,6 +1982,8 @@ async function run() {
       assert.deepEqual(await pixel(dock, 'After'), [20, 80, 240, 255]);
       await waitText(pane(dock, 'Before') + ' .image-caption', before.slice(0, 8));
       await waitText(pane(dock, 'After') + ' .image-caption', after.slice(0, 8));
+      await waitText(pane(dock, 'After') + ' .image-size','PNG');
+      await waitText(pane(dock, 'Before') + ' .image-size','Before');
       assert.equal(await evaluate('document.querySelector("#diff-dock .hunk-nav")'), null);
       await click(`${dock} ${actionSelector('image-scale:original')}`);
       assert.equal(await evaluate('document.querySelector("#diff-dock .image-columns").dataset.imageScale'), 'original');

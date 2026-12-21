@@ -493,6 +493,26 @@ impl Reader {
         Ok(snapshot)
     }
 
+    pub(crate) fn worktree_details(&self) -> Result<serde_json::Value> {
+        let (head, branch, _) = self.read_head();
+        let subject = self
+            .git
+            .head()
+            .and_then(|reference| reference.peel_to_commit())
+            .ok()
+            .and_then(|commit| commit.summary().map(str::to_owned));
+        let reason = self.git.is_worktree().then(|| {
+            std::fs::read_to_string(self.git.path().join("locked"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        });
+        Ok(serde_json::json!({
+            "head": head, "branch": branch, "subject": subject,
+            "reason": reason, "changes": self.changes()?
+        }))
+    }
+
     pub(crate) fn worktrees(&self) -> Result<Vec<Worktree>> {
         let mut worktrees: Vec<_> = self
             .git

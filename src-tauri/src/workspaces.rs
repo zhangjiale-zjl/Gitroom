@@ -63,7 +63,6 @@ impl Workspace {
         Ok((snapshot, reuse_local))
     }
 
-    #[cfg(any(feature = "engine", test))]
     pub(crate) fn folder_to_open(&self, worktree: Option<&str>) -> Result<PathBuf> {
         use std::path::Path;
 
@@ -191,6 +190,11 @@ impl Workspace {
     }
 
     pub fn tool(&self, request: crate::tools::Tool) -> Result<serde_json::Value> {
+        // folder_to_open checks registration under the shared lock. Scan the
+        // selected worktree with an independent reader after releasing it.
+        if matches!(request, crate::tools::Tool::WorktreeDetails { .. }) {
+            return crate::tools::execute(self, request);
+        }
         let _gate = self.shared.lock().map_err(|e| e.to_string())?;
         let reading = matches!(
             request,

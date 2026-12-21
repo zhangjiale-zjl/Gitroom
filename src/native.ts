@@ -24,6 +24,14 @@ export type Snapshot = {
 };
 export type Commit = { oid: string; message: string; body: string; author: string; authorEmail: string; authored: number; committed: number; parents: string[] };
 type Page = { rows: Commit[]; more: boolean; nextOffset: number };
+type Annotation = {
+  text: string;
+  commits: Record<string, { author: string; time: number; summary: string }>;
+  ranges: {
+    oid: string; start: number; count: number; original: number;
+    previous?: { revision: string; path: string };
+  }[];
+};
 export type Output = { stream: 'command' | 'stdout' | 'stderr' | 'exit'; text: string; exit: number | null };
 export type ClosePreferences = { action: 'background' | 'quit'; remember: boolean };
 export type WindowDialogRequest = {
@@ -44,7 +52,7 @@ export type Action =
   | { kind: 'branchBatch'; actions: Action[] }
   | { kind: 'fetch'; remote?: string; prune: boolean }
   | { kind: 'pull'; remote?: string; branch?: string }
-  | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean; sourceTip?: string; lease?: string }
+  | { kind: 'push'; remote: string; branch: string; target: string; setUpstream: boolean; skipHooks?: boolean; sourceTip?: string; lease?: string }
   | { kind: 'updateBranch'; remote: string; branch: string; upstream: string }
   | { kind: 'remoteAdd'; name: string; url: string }
   | { kind: 'remoteEdit'; old: string; name: string; url: string }
@@ -86,6 +94,8 @@ export const native = {
   trackedPaths: (id: string) => invoke<string[]>('tracked_paths', { id }),
   pathHistory: (id: string, path: string, revisions: string[]) =>
     invoke<string[]>('path_history', { id, path, revisions }),
+  annotate: (id: string, revision: string, path: string) =>
+    invoke<Annotation>('annotate_file', { id, revision, path }),
   files: (id: string, revision: string, stash = false) =>
     invoke<File[]>('revision_files', { id, revision, stash }),
   diff: (id: string, version: number, side: string, revision: string | null, path: string) =>

@@ -588,19 +588,25 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 #notifications {
   position: fixed;
   z-index: 9;
-  right: 9px;
-  bottom: 31px;
-  width: min(435px, calc(100vw - 18px));
+  right: 0;
+  bottom: 25px;
+  width: min(354px, 100vw);
   display: flex;
   flex-direction: column;
-  max-height: min(390px, 66dvh);
   color: var(--text);
   background: var(--raised);
-  border: 1px solid var(--raised-line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  border-left: 1px solid var(--line);
+  box-shadow: -6px 0 20px rgba(0,0,0,.07);
   overflow: hidden;
 }
+#notifications .task-totals, #notifications footer {flex: none; padding: 8px 13px; color: var(--muted); background: var(--panel); font-size: 12px}
+#notifications .task-totals {border-bottom: 1px solid var(--line)}
+#notifications footer {margin-top: auto; border-top: 1px solid var(--line)}
+#notifications .task-tools {display: flex; gap: 8px; margin-top: 6px}
+#notifications .task-tools .btn {font-size: 11px; color: var(--accent); min-height: 22px; padding: 0 4px}
+#notifications .task-state {border-radius: 4px; padding: 1px 5px; background: var(--hover)}
+#notifications .task-heading strong {overflow-wrap: anywhere}
+#notifications .task-row {padding-block: 15px}
 #notifications > header {
   flex: none;
   display: flex;
@@ -649,6 +655,8 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
   border-radius: inherit;
   animation: task-activity 1.25s ease-in-out infinite alternate;
 }
+.task-progress[aria-valuenow]::after {width:var(--phase-progress);animation:none;background:var(--accent)}
+.task-caption:not(:empty) {margin-top:8px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 @keyframes task-activity {to {transform: translateX(163%)}}
 @media (prefers-reduced-motion: reduce) {.task-progress::after {animation: none}}
 @media (max-width: 780px) {
@@ -657,13 +665,172 @@ textarea {width: 100%; min-height: 105px; resize: vertical}
 }
 .task-announcement {position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
 /* End shared task styles */
+/* Shared workspace accents */
+:root {
+  --accent: #2958c5;
+  --accent-soft: #e5edff;
+  --focus: #3866d5;
+  --text: #1c2635;
+  --muted: #46556b;
+  --quiet: #647187;
+  --active-text: #142c5a;
+  --selected: #e4edff;
+  --ref-bg: #eff2f6;
+  --ref-text: #47566e;
+  --ref-head-bg: var(--accent-soft);
+  --ref-head-text: var(--accent);
+  --ref-head-line: #c7d7ff;
+  --line: #dfe4ec;
+  --raised-line: #d5ddea;
+  --chrome: #f4f6fa;
+  --panel: #f8f9fc;
+  --branch-highlight: #f6f8fc;
+  --primary-bg: #315ece;
+  --primary-hover: #214cb6;
+  --primary-text: #fff;
+  --hunk-bg: #f1f4fa;
+  --hunk-active-bg: #e1eaff;
+}
+:root[data-theme=dark] {
+  --accent: #99bdff;
+  --accent-soft: #2c4165;
+  --focus: #82acff;
+  --canvas: #1e2229;
+  --panel: #24282f;
+  --raised: #292e36;
+  --chrome: #292e36;
+  --text: #e5eaf2;
+  --muted: #bdc6d5;
+  --quiet: #9ba8bc;
+  --line: #39404b;
+  --selected: var(--accent-soft);
+  --ref-head-bg: #273e63;
+  --ref-head-text: #bdd6ff;
+  --ref-head-line: #42619b;
+  --branch-highlight: #22262e;
+  --hunk-active-bg: #273b5c;
+  --primary-bg: #3766d1;
+  --primary-hover: #4774de;
+  --primary-text: white;
+  --diff-add-bg: #1f3d33;
+  --diff-del-bg: #452c34;
+}
+.launcher-window-title {display:flex; align-items:center; gap:8px}
+img.brand-mark {display:block; width:24px; height:24px; background:none}
+.project-tab.current {background:var(--raised); box-shadow:0 0 0 1px var(--line),0 1px 2px #122e4e0d}
+.tab[aria-selected=true] {color:var(--accent); background:transparent; font-weight:600}
+.tab[aria-selected=true] :is(.icon,.badge),.tree-row[aria-current=true] :is(.tree-meta,.icon,code),
+.ref.head .icon,.log-load,.hunk-header .btn,.commit-row.my-commit .author {color:var(--accent)}
+.tab[aria-selected=true] .badge,.tree-meta .current-label {background:var(--accent-soft)}
+.branch-item .tree-row {gap:4px; padding-right:22px}
+.tree-row.tree-node:not(.tree-group) {padding-left:calc(21px + 9px * var(--depth,0))}
+.tree-node {padding-left:calc(6px + 9px * var(--depth,0))}
+.tree-row[aria-current=true] code,.commit-row.my-commit .author {font-weight:600}
+.tree-meta {color:var(--accent)}
+.tree-meta .current-label {display:none; font:500 10px var(--ui); border-radius:4px; padding:1px 5px}
+.branches-content {container-type:inline-size}
+@container (min-width:265px) {
+  .tree-meta .current-label {display:inline-block}
+  .tree-meta:has(.current-label) .icon {display:none}
+}
+.log-cell.hash {font-family:var(--mono)}
+.commit-row.my-commit:not(.selected) .message {font-weight:400}
+.my-commit .author::after {content:'Me'; margin-left:6px; font:600 10px var(--ui); padding:0 4px 1px; background:var(--accent-soft); border-radius:3px}
+.log-footer {white-space:nowrap; overflow:hidden; background:var(--panel); border-top:1px solid var(--line)}
+#log-count {overflow:hidden; text-overflow:ellipsis}
+.log-context {margin-left:auto; min-width:0; gap:8px; display:flex; align-items:center; color:var(--muted)}
+.log-context code {min-width:0; color:var(--accent)}
+.log-context > span {flex:none}
+.log {container-type:inline-size}
+@container (max-width:520px) { .log-context {display:none} }
+.log-load {font-size:11px}
+.ref.branch {color:var(--mint); background:var(--diff-add-bg)}
+.ref.branch .icon {color:inherit}
+.selected .file-name {color:var(--accent)}
+.hunk-header .btn {font-weight:500}
+.hunk-header .btn .icon {color:inherit}
+.image-viewport {background:conic-gradient(var(--chrome) 25%,var(--panel) 0 50%,var(--chrome) 0 75%,var(--panel) 0) 0 0 / 18px 18px}
+.image-size {padding:4px 10px; background:var(--panel); color:var(--quiet); font:11px var(--mono); border-top:1px solid var(--line)}
+.image-size span {float:right}
+.image-message {background:var(--canvas)}
+/* The switcher uses cached project details. The narrow hover submenu keeps its own sizing. */
+.popover.project-menu:has(> #project-options) {width:min(696px,calc(100vw - 12px));max-width:none;max-height:min(78dvh,650px);padding:8px;overflow:hidden;display:flex;flex-direction:column}
+.popover.project-menu > .search {margin:3px 4px 7px;flex:none;min-height:33px}
+#project-options {overflow:auto;overscroll-behavior:contain;min-height:0}
+#project-options :is(.project-columns,.project-option) {display:grid;gap:10px;align-items:center;padding:7px 10px}
+#project-options .project-columns {grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) 81px 76px;padding-left:51px;color:var(--quiet);font-size:11px;font-weight:600;border-bottom:1px solid var(--line);margin-bottom:2px}
+#project-options .project-option {grid-template-columns:31px minmax(0,1.45fr) minmax(0,1fr) 81px 76px;min-height:52px}
+#project-options .project-option.current:not(:focus-visible) {background:transparent}
+#project-options .project-option:is(:hover,:focus-visible) {background:var(--selected)}
+.project-initials {width:30px;height:30px;display:grid;place-content:center;background:var(--accent-soft);color:var(--accent);font:600 13px var(--mono);border-radius:6px}
+.project-option:nth-child(3n+1) .project-initials {color:var(--mint);background:var(--diff-add-bg)}
+.project-option:nth-child(3n+2) .project-initials {color:var(--ref-tag-text);background:var(--ref-tag-bg)}
+.project-name,.project-branch,.project-sync {display:flex;align-items:center;gap:6px;min-width:0}
+.project-name {color:var(--text)}
+.project-name .badge {background:var(--accent-soft);color:var(--accent);font-size:10px}
+.project-branch,.project-files,.project-sync {font-size:12px}
+.project-sync .icon {color:var(--mint)}
+.project-summary {border-top:1px solid var(--line);font-size:11px;color:var(--quiet);padding:8px 10px 2px}
+.popover:has(> #project-options) > .pop-item {flex:none}
+@media(max-width:560px) {
+  #project-options .project-columns {grid-template-columns:1fr;padding-left:7px}
+  #project-options .project-columns span:not(:first-child),.project-initials {display:none}
+  #project-options .project-option {grid-template-columns:minmax(0,1fr) auto;gap:3px 6px}
+  .project-files {grid-column:2;grid-row:1}
+  .project-sync {grid-column:2;grid-row:2}
+}
+@media(min-width:1151px) {
+  .resizable-workspace.log-workspace {--default-left:272px;--default-right:314px}
+  .resizable-workspace.changes-workspace {--default-left:300px}
+  .resizable-workspace.master-workspace:has(.worktree-list) {--default-left:280px}
+}
+.worktree-list {container: worktrees / inline-size}
+.worktree-list .pane-title {gap:5px;padding-inline:8px}
+@container worktrees (max-width:224px) {
+  .worktree-list [data-action=worktree-prune] .label {display:none}
+  .worktree-list .pane-title {gap:3px;padding-inline:4px}
+}
+@container worktrees (max-width:178px) {
+  .worktree-list .pane-title > :is(svg,.badge) {display:none}
+  .worktree-list .pane-title strong {overflow:hidden;text-overflow:ellipsis}
+  .worktree-list .master-row {flex-wrap:wrap}
+}
+.worktree-list .master-row {padding:12px 8px;border-bottom:1px solid var(--line)}
+.worktree-list .master-row.selected .badge {color:var(--accent);background:var(--raised)}
+.worktree-list .master-row small:not(.badge) {font:11px var(--mono)}
+.tree-foot {padding:8px 12px; color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
+.worktree-details {padding:16px 22px;container-type:inline-size}
+.worktree-details .detail-heading {background:none;padding:0 0 16px;border-bottom:1px solid var(--line)}
+.worktree-details .button-group {margin-top:15px;gap:9px}
+.worktree-details .button-group .btn {height:31px}
+.worktree-details .btn[data-action^="worktree-folder:"] {border:1px solid var(--raised-line)}
+.worktree-details .btn[data-action="worktree-remove"] {color:var(--red)}
+.tree-line,.tree-reason {display:flex;align-items:center;gap:9px}
+.tree-path {color:var(--muted)}
+.tree-path code,.tree-revision p {overflow-wrap:anywhere}
+.tree-revision .ref {max-width:none;font-size:12px}
+.tree-revision {padding:16px 0 7px;border-bottom:1px solid var(--line)}
+.tree-oid {margin-left:auto;color:var(--accent)}
+.tree-local {padding:16px 0 7px}
+.tree-reason {color:var(--muted)}
+.tree-file {border-bottom:1px solid var(--line);min-height:35px;font-size:12px}
+.tree-kind {color:var(--accent)}
+.tree-meter {height:5px;width:74px;display:flex;gap:2px;flex:none}
+.tree-meter i:first-child {background:var(--mint)}
+.tree-meter i:last-child {background:var(--red)}
+.tree-more {color:var(--accent);margin-top:8px}
+@container (max-width:380px) {
+  .tree-meter {display:none}
+  .tree-path {align-items:flex-start;gap:4px}
+}
+/* End shared workspace accents */
 </style>
 </head>
 <body>
 <div class="app" id="app">
   <header class="topbar">
     <button type="button" class="brand" data-action="brand" aria-label="Gitroom · Current project options" aria-haspopup="menu" aria-expanded="false" aria-controls="popover">
-      <span class="brand-mark" id="brand-icon"></span><span class="brand-name">Gitroom</span><span id="brand-menu-indicator" aria-hidden="true"></span>
+      <img class="brand-mark" id="brand-icon" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAApBSURBVHhe7Vt5UJRHFuf/1aqtyqFJPFHmG7FiNrspjRFP5JA5UNHoGs/SNdHsrmVi1jub2uxuDsqsR0olm4oSr4gxmgjOfAMzDKIiAhqPGATCNahJCRiXQ1DMb+vXw8DQDDgIZgaTV/WKY/r7pn+/fv369evXAQFeyEBDSi+t0TpXq7ftUAzW04o+uVSjU8s1ekuFX6hOLWef2Det0bZDa7TPZZ9lHB2WQN2RIK3RvlUx2iqDp2YieOopDJl8HNpoO7TGVP/SaLvoG/vIvrLPWoN92xCdJUjG5ZUoBtsardFeHRyTJb5A0Vu6lbLPou/RadWK0bZWxtemBI9N7aEYbElDY7IbgautXt59VBUYhk7LBjEpxsM9ZbwtZFiY+hutwXaC4Fu/rHurE1NKRvDYhB4y7ibR6C1HnA2786i3pWojCWqSjFuIJsq8SphKqwcfLiXGIJ1pdUvwBnWg1mir647OrqMqMBps9UG65MBmAvTqR0Njsn4209foLOg70YSBEWZoDc3/HzjRjMGRD7oPqlgdgnTqfxvBpz6q0VuqHvToB0Wp6BtqwmOjE9E/3ITov2Rg4qJ0BEaanW0MFkxYfgzDpqegzxgT+k8wIyiq9Xu6QolVo7dUD448+lhAkM48VwQOHhp2Vgm6T+hRAZpAdUtPInZHHs5cugHK+i3f4PExScIiBkWq2Jibh/jrRVh+6BzCXk+HJsqCPqNNwjLYRn5/Z5SYtYbkeQGKXo3vSgIGT1Lx1AQn6MFRKqYsy8DmPQW4kH9TgHaXv224gF5jGwmIUPH+17k4gjJ8hTIcvOvAlvx8vPLpGYxekobAMLOwjMDwrpkiArPOsotLXzZDSLlBR3TQJBVPjneC5pye8Xom4hIKcbmoSsbcQjwR8AUc2Fdbgs9uleDgTw5BRkJ9KWLP5WLe1iwMn2cT06PvWJN4Ru6LtzpkcjoUnXomQNGpDm10WqsG99LASBVPjEvC42MSMTQ6GXNWZ2HH4RIUltXIONuU9ghw18/qSsT/ScaeqmK8ffISpr93Cs/MsAoi+o0zIWhSx8jg3kHRq2Uk4Lo3DpAjS/PuPTYJvcYk4ZmpKVj4Zg72Jjng+L5WxuaVeEuAu+6vL8VhlOFLlGFHeRHWWC7AsP4EgicnC39B65D77kkbHWEFp0CFNwRwPj87zYol/ziLg8lX8H15nYynw3I/BLhrwp1SQcQhOBDn+A7Lv/gaocvTRX/v5TQbCaj0mgDO79hP8mQMnRKZgNgOEuCunzeUIhFXcOBOKUYusgunKWPoNAEbdxXIGDolXUkAdX9dqXCeIS8/IAI+iM+XMXRKvCGAgDi6XBE4/2XQMgH8OWqxDwkouVqDgtJq3P1J/qS1tEfA3hoCdwjg20sLsOlyHnbdLBYOcN+t1uB9TkBeSRVmrMh0gpmkInRhOiwnf5CbtZA2CagpEYHQx1cLoVt3wrkCRar4w2wb3kg8L5yeJxJ8RsD1G/V4flYqHglJFEslQ2AGRowIM85VyM2bpC0CGPjsrSpByCt2PPHCUbHGMyxmSPzkqKNYrV5wWoK/EEDn+NuRR1rs7Pg74/yXVmbJzZukLQK4tK04cl6AlfsxYIIZIxemCivZX+cnBCx6Mwe9xyW1emZAuBkjX7Kjrv6u/IiQ9giYtfG0iP3ld9IatEYLtpUUCOfoFwSs+s9FPBqSCK30TJ9QEyJePo67bXjEtghgyLt4Zw6eCjkqtsnu72Q7hsA7y4uQcNtPCMi8UClCZO4P3EnoOeIrbE8olJs3SVsEHGxw4MOCfDHagWFqCxJ6P58krMOvfADl44NFwvvTAWr0FvQPM2H5e+dxp8Hz6FPaIoAgCJBxPn2JKzFCMiJWHsfum8WtRt/nBFBefC1TeH5awrCYFFTV3JGbtJA1Gy82J0QiVGzJz4OKq8IHUK24hph3TokdH1cBLoVbCvIFOYwT/I6AmSuaCXh2uhW1txqaPqMf4N+VN2/jyg+3RLC0+K0zYrkkAbQc7vdf3XcW87ZlYeaGTMT8OwPPzbEJ4CSAU2Ljt3kiOJLB+wUBTISQgCCdBcHRyZi/LhtzVmVh8l8zEL74OELmpuG5GTY8PSXFCVrXcg/ff7xZbGn7jjE17fMJntNAWECEig8udgMC2J4AObpUrgb9wkxiWWRukL6C22u2kb/HpfxMjHqUKkZ+QKhZTJOtxQX4/G43IIDKzhMsQQ+IMAvHyHQ42zCbJKfFXaku/hwY5kyR8/OhU5Lx9LQULNl9RqwQnsJgvyWA6bLfT7fhhdl2kQY3/Pkk/vjGaTH/xy84JsjhaDOEXhCXhfXWi3jr2Dd4J/tbfHDxMj78Ll8kO+Iri8QKwd2hDNzvCOCoD5uaglPnKuC4VovyH+tRXXsHDdKSuHaTW1qcq0BeHsy4Krw8NzwETHM/0FDqcdmT1W8IEKvANCuqqttfBtuLA+5HfU7A7JVZwumRAJp9Te0viADmA4bPTBWOjXOfJByxX5ObtZCHhgBXPoDm7/LqdG5c/u4nHyAD81Z9RkBX5wNkYN6qzwjo6nyADMxb9RkBXZ0PkIF5qz4jwJUPYLTnak9H2HP4/eUDZGDeqs8IoDAfQJN/ZFSiSI4S2Gvv338+4H7UpwRQuBTGHSjEpt0FOHW+Uv64lTx0BHRUfiWguxHQLQ5H6x7g4ai/Ho8TNLNEPB7nrnHkotSuJ8BVILHo7zmI/7IEecXt1/94IzIBHSmQ4KkQ24oaotul2JSbh6V7zmLCsmOiv3ynjMEzATq13BsCXCUyzOTQGrjO65eexL/icnEsuxz/u8fW15N0lAAejzNPQNBMjGw4fxl/+iQHY19NE2kz5hOZOpP77kkbCagIUHQWh7NgqHWj9pQW4Sp85CZoxKxULHn7LPYddaDIy0IpbwjgQemhxtK5vdUleDcnF/O3ZwlHNyi8GTTzh3If29OmIimNzpLT2TI5AuA2mNEgN0C0FtYHsiiSu8Eat/S4u7RFAE3aVQi168di/DPjEmZvPo0RC1LFCTHPDDtbPOksk7OcZZXYp11ZKEnlVHFViDIJGjInDcvePSeKq9wrytZtdkuJhavYnO9Mie2sKBJ5wRmxmeJcgCfCokgyrHOg3ZVXazR6dfcDLZWlssMMkTnSVCZJX2Qh5YFCzF+bLTZMbEPlgejM2Ez8bqYV/cY7zwZIjNJFoN1VYI5S57uKpau9cYRdoUyY0mdw5Jk0acohGJxn/52tAPVGnQ4w2Vks7Ytyed+qs1xecZXL/3pholF4jeSXcWUmB0qU2fM1OkWnmh72S1MafbJZxt0kwdNTeyh6a8ZDe23OaM24591B3qtT9FZxfc7pE7qzNTRenCR4gzXxnuDdRdFb12mN9trufXX2NIhBa7Cul/F5JRq9WasY0+IUg+1G8+XpdL5UfIF/KS9PpzdfnjbYbigG+0dBUYlDZFwdluCo1N5ag22eYkzdqTGkZCt6Sxl3UoreUsktpS+1sQ/sS5mWfTPY4rWGtHnss4zDk/wfw4GYv6J3GMsAAAAASUVORK5CYII="><span class="brand-name">Gitroom</span><span id="brand-menu-indicator" aria-hidden="true"></span>
     </button>
     <div class="project-strip" id="project-strip" aria-label="Project switching">
       <div class="project-tabs" id="project-tabs" role="tablist" aria-label="Open projects"></div>
@@ -876,6 +1043,69 @@ function createProjectTabs(strip, {state, projects, icon, iconBtn, esc, closeMen
   return {render, get dragging() { return Boolean(drag); }};
 }
 // End shared project tabs
+// Shared project overview
+function rememberOverview(project) {
+  const {repo, native} = project;
+  if (!native.statusReady) return false;
+  const branch = repo.branch || (repo.detached != null ? 'Detached HEAD' : '');
+  const tracking = repo.tracking[branch];
+  const next = {branch, files:repo.changes.length, ahead:tracking?.ahead, behind:tracking?.behind};
+  if (native.summary && Object.keys(next).every(key => next[key] === native.summary[key])) return false;
+  native.summary = next;
+  return true;
+}
+
+// Opening the menu never starts a background scan of inactive or closed repositories.
+function projectOverview(projects, state, icon, esc, query = '') {
+  const byId = new Map(projects.map(item => [item.id, item]));
+  const open = new Set(state.openProjects);
+  const needle = query.trim().toLowerCase();
+  const matches = ids => ids.flatMap(id => {
+    const project = byId.get(id);
+    if (!project) return [];
+    const {repo, native} = project;
+    const cached = native && !native.snapshot.version ? native.summary : null;
+    const branch = native && !native.snapshot.version ? (typeof cached?.branch === 'string' ? cached.branch : '') : repo.branch || (repo.detached != null ? 'Detached HEAD' : '');
+    const ready = !native || native.statusReady;
+    if (!`${project.name} ${project.path} ${branch}`.toLowerCase().includes(needle)) return [];
+    const files = ready ? repo.changes.length : Number.isSafeInteger(cached?.files) ? cached.files : null;
+    const savedTracking = Number.isSafeInteger(cached?.ahead) && Number.isSafeInteger(cached?.behind) ? cached : null;
+    const tracking = ready && branch ? repo.tracking[branch] : savedTracking;
+    return [{project, branch, files, tracking}];
+  });
+  const active = matches([...open]);
+  const recent = matches(state.age.filter(id => !open.has(id)));
+  const group = (title, rows) => {
+    if (!rows.length) return '';
+    const items = rows.map(({project, branch, files, tracking}) => {
+      const {id, name, path} = project;
+      const current = id === state.project;
+      const parts = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      const initials = (parts.length > 1 ? parts.map(p => Array.from(p)[0]) : Array.from(name)).slice(0, 2).join('').toUpperCase();
+      const changed = files === null ? '—' : files ? files + (files === 1 ? ' file' : ' files') : 'Clean';
+      const sync = tracking ? [
+        tracking.ahead ? `<span class="ahead" title="Outgoing">↑${tracking.ahead}</span>` : '',
+        tracking.behind ? `<span class="behind" title="Incoming">↓${tracking.behind}</span>` : '',
+      ].join('') || icon('check','sm') : '—';
+      return `<button type="button" class="pop-item project-option${current ? ' current' : ''}" data-action="project:${esc(id)}"
+        aria-current="${current}" title="${esc(path)}">
+        <span class="project-initials" aria-hidden="true">${esc(initials)}</span>
+        <span class="project-text"><span class="project-name"><b class="ellipsis">${esc(name)}</b>
+          ${state.pin.has(id) ? icon('star','xs') : ''}${current ? '<span class="badge">Current</span>' : ''}</span>
+          <small class="ellipsis">${esc(path)}</small></span>
+        <span class="project-branch" title="${esc(branch)}">${branch ? icon('branch','xs') : ''}<code class="ellipsis">${esc(branch) || '—'}</code></span>
+        <span class="project-files${files === 0 ? ' plus' : ''}">${changed}</span>
+        <span class="project-sync">${sync}</span></button>`;
+    }).join('');
+    return `<div class="project-columns"><span>${title} · ${rows.length}</span><span>Branch</span><span>Changes</span><span>Sync</span></div>${items}`;
+  };
+  const content = group('Open projects', active) + group('Recent projects', recent);
+  if (!content) return '<div class="pop-heading" role="status">No matching projects</div>';
+  const known = active.filter(row => row.files !== null);
+  const count = known.reduce((total, row) => total + row.files, 0);
+  return content + `<div class="project-summary">Last known status · ${active.length} open · ${count} local ${count === 1 ? 'change' : 'changes'}${active.length > known.length ? ' · '+(active.length-known.length)+' not loaded' : ''}</div>`;
+}
+// End shared project overview
 // Shared task notifications
 const maxFinishedTasks = 24;
 const millisecondsPerSecond = 1000;
@@ -888,7 +1118,15 @@ function taskDuration(milliseconds) {
   return `${Math.floor(seconds / secondsPerMinute)}m ${seconds % secondsPerMinute}s`;
 }
 
-function createTaskNotifications(icon, esc) {
+// A percentage describes a single Git phase. Never infer progress from elapsed time.
+function parseTaskProgress(text) {
+  const pattern = /(?:^|[\r\n])(?:remote: )?([^%:\r\n]{1,60}):\s*(100|\d{1,2})%\s*\(\d+\/\d+\)/g;
+  let current;
+  for (const match of text.matchAll(pattern)) current = {phase:match[1].trim(), percent:Number(match[2])};
+  return current;
+}
+
+function createTaskNotifications(icon, esc, openTask) {
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'notifications-toggle';
@@ -905,10 +1143,14 @@ function createTaskNotifications(icon, esc) {
       <span class="spacer"></span>
       <button type="button" class="btn" id="clear-finished">Clear finished</button>
       <button type="button" class="icon-btn" aria-label="Collapse notifications" title="Collapse notifications">
-        ${icon('chevron', 'sm')}
+        ${icon('close', 'sm')}
       </button>
     </header>
-    <div class="task-list" role="list" aria-label="Git tasks"></div>`;
+    <div class="task-totals" aria-live="polite"></div>
+    <div class="task-list" role="list" aria-label="Git tasks"></div>
+    <footer><button type="button" class="btn">${icon('console','sm')}Open console</button></footer>`;
+  const totals = panel.querySelector('.task-totals');
+  panel.querySelector('footer button').onclick = () => {show(false);openTask();};
   const list = panel.querySelector('.task-list');
   const clear = panel.querySelector('#clear-finished');
   const collapse = panel.querySelector('.icon-btn');
@@ -934,6 +1176,8 @@ function createTaskNotifications(icon, esc) {
     button.innerHTML = `${icon('bell', 'sm')}<span class="task-summary ellipsis">${esc(summary)}</span>
       ${count ? '<span class="task-progress" aria-hidden="true"></span>' : ''}${badge}`;
     clear.disabled = !finished.length;
+    const failed = finished.filter(item => item.error).length;
+    totals.textContent = count+' active · '+(finished.length-failed)+' completed · '+failed+' failed';
   }
 
   function updateElapsed() {
@@ -945,6 +1189,7 @@ function createTaskNotifications(icon, esc) {
     panel.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
     if (open) {
+      panel.style.top = document.querySelector('.navigation').getBoundingClientRect().bottom+'px';
       unread = 0;
       list.scrollTop = 0;
       updateStatus();
@@ -965,12 +1210,33 @@ function createTaskNotifications(icon, esc) {
         ${task.error ? `<div class="task-error">${esc(task.error)}</div>` : ''}
       </div>`;
     task.row.querySelector('.task-heading').append(task.elapsed);
+    if(running) {
+      task.progress = task.row.querySelector('[role=progressbar]');
+      task.caption = document.createElement('div');
+      task.caption.className = 'task-caption';
+      task.progress.before(task.caption);
+    }
+    if(task.origin) {
+      const tools = document.createElement('div');
+      tools.className = 'task-tools';
+      const add = (label, inspect) => {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'btn';
+        action.textContent = label;
+        action.onclick = () => {show(false);openTask(task,inspect);};
+        tools.append(action);
+      };
+      if(task.error && task.inspect) add('Inspect files',true);
+      add('View log',false);
+      task.row.querySelector('.task-body').append(tools);
+    }
     announcement.textContent = `${task.label} · ${task.project} · ${task.status}`;
   }
 
-  function start(label, project, detail, { queued = false, expand = false } = {}) {
+  function start(label, project, detail, { queued = false, expand = false, origin, sessionId, inspect } = {}) {
     const task = {
-      label, project, detail, status: queued ? 'Queued' : 'Running', started: performance.now(),
+      label, project, detail, origin, sessionId, inspect, status: queued ? 'Queued' : 'Running', started: performance.now(),
       row: document.createElement('div'), elapsed: document.createElement('span'),
     };
     task.row.className = 'task-row';
@@ -1003,6 +1269,17 @@ function createTaskNotifications(icon, esc) {
     }
 
     return {
+      progress(text) {
+        const current = parseTaskProgress(text);
+        if(!current || !pending.has(task) || !task.progress) return;
+        const {phase,percent} = current;
+        const description = phase + ' · ' + percent + '%';
+        if(task.caption.textContent === description) return;
+        task.caption.textContent = description;
+        task.progress.setAttribute('aria-valuenow',String(percent));
+        task.progress.setAttribute('aria-valuetext',description);
+        task.progress.style.setProperty('--phase-progress',percent+'%');
+      },
       running() {
         task.status = 'Running';
         list.prepend(task.row);
@@ -1045,8 +1322,9 @@ function directoryTree(items, pathFor) {
     const name = parts.pop();
     for (const part of parts) {
       path += (path ? '/' : '') + part;
-      if (!node.folders.has(part)) node.folders.set(part, {path, folders:new Map(), items:[]});
+      if (!node.folders.has(part)) node.folders.set(part, {path, folders:new Map(), items:[], count:0});
       node = node.folders.get(part);
+      node.count++;
     }
     node.items.push({item, name});
   }
@@ -1070,7 +1348,7 @@ function directoryPaths(items, pathFor) {
 
 function renderDirectoryTree(node, folder, leaf, depth = 0) {
   return orderedDirectories(node).map(([name, branch]) => folder(name, branch.path, depth,
-    () => renderDirectoryTree(branch, folder, leaf, depth + 1))).join('') +
+    () => renderDirectoryTree(branch, folder, leaf, depth + 1), branch.count)).join('') +
     node.items.map(({item,name}) => leaf(item,name,depth)).join('');
 }
 
@@ -1538,7 +1816,6 @@ function attachRecentProjectsMenu(menu) {
 'use strict';
 
 const iconPaths = {
-  logo:'<path d="M7 7v10m0-5h6a4 4 0 0 0 4-4V7"/><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="5" r="2"/>',
   git:'<rect x="4.5" y="4.5" width="15" height="15" rx="3" transform="rotate(45 12 12)"/><path d="m8 8 7 7m-4-4v5"/><circle cx="11" cy="17" r="1"/><circle cx="16" cy="16" r="1"/>',
   branch:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m0-4h5a7 7 0 0 0 7-6"/>',
   history:'<path d="M3 12a9 9 0 1 1 2 5.7M3 6v6h6m3-5v5l4 2"/>',
@@ -1588,7 +1865,21 @@ const iconPaths = {
 };
 const icon = (name, size = '') => `<svg aria-hidden="true" class="icon ${size}" viewBox="0 0 24 24">${iconPaths[name] || iconPaths.commit}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
-const notifications = createTaskNotifications(icon, esc);
+const notifications = createTaskNotifications(icon, esc, (task, inspect) => {
+  if(task?.origin) switchProject(task.origin);
+  if(inspect) {
+    if(!allWorktrees().some(tree=>tree.path===task.detail)) {toast('Worktree is no longer available');return;}
+    state.worktree=task.detail;
+    switchView('worktrees');
+    return;
+  }
+  if(task?.sessionId) {
+    const consoles=getConsoles();
+    if(consoles.sessions.some(item=>item.id===task.sessionId)) consoles.active=task.sessionId;
+  }
+  if(!state.consoleOpen) toggleConsole();
+  else renderConsole('input');
+});
 const $ = id => document.getElementById(id);
 const iconBtn = (id, glyph, title, extra = '', disabled = false) => `<button type="button" class="icon-btn ${extra}" data-action="${esc(id)}" title="${esc(title)}" aria-label="${esc(title)}"${disabled?' disabled':''}>${icon(glyph,'sm')}</button>`;
 const directoryButtons=(action,{expand,collapse}={})=>`<div class="directory-buttons" role="group" aria-label="Directory actions">
@@ -1776,7 +2067,7 @@ function newProjectView(project) {
     tab:'log', hash:'', selectedHashes:[], selectionAnchor:'', file:'', changeSide:'working',
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
     selectedBranchNode:'branch:all', selectedBranchRefs:[], branchSelectionAnchor:'',
-    diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
+    diffMode:'side', diffCollapsed:false, diffHunk:{key:'',index:0},
     logScroll:{top:0,left:0}, hideLeft:false, hideRight:false, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
     logOptions:newLogViewOptions(project)
@@ -2094,7 +2385,6 @@ function renderChrome() {
   const region=regions.find(el=>el.contains(focus));
   const {ahead,behind}=tracking();
   const delta=(n,cls,sign)=>n?`<span class="${cls}">${sign}${n}</span>`:'';
-  $('brand-icon').innerHTML=icon('logo','sm');
   $('brand-menu-indicator').innerHTML=icon('chevron','xs');
   $('project-add').innerHTML=icon('plus','sm');
   projectTabs.render();
@@ -2138,18 +2428,18 @@ function treeRow(value,label,glyph,depth,current=false) {
     title="${esc(full)}" data-action="branch:${esc(value)}"
     ${branch?'data-branch-ref':''} class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
     ${icon(glyph,'sm')}<code class="ellipsis">${esc(label)}</code>${countLabel?`<span class="branch-counts" title="${countLabel}" aria-label="${countLabel}">${behind?`<span>↙${behind}</span>`:''}${ahead?`<span>↗${ahead}</span>`:''}</span>`:''}
-    ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}</span>`:''}</button>`;
+    ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}<span class="current-label">Current</span></span>`:''}</button>`;
   if(!branch) return row;
   const favorite=branchTreeLayout().favoriteBranches.has(value), labelText=favoriteActionLabel(favorite);
   return `<div class="branch-item">${row}<button type="button" class="icon-btn branch-favorite" data-action="branch-favorite:${esc(value)}"
     title="${labelText}" aria-label="${labelText}" aria-pressed="${favorite}">${icon('star','xs')}</button></div>`;
 }
 
-function treeGroup(action,label,glyph,content,depth,query,title=label) {
+function treeGroup(action,label,glyph,content,depth,query,title=label,count) {
   const expanded=Boolean(query)||!branchTreeLayout().collapsed.has(action);
   return `<button type="button" class="${depth===undefined?'tree-label':'tree-row tree-node tree-group'}" style="--depth:${depth??0}"
     data-action="${esc(action)}" title="${esc(title)}" aria-expanded="${expanded}">
-    ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(label)}</span></button>
+    ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(label)}</span>${count===undefined?'':'<span class="badge">'+count+'</span>'}</button>
     ${expanded&&content?`<div role="group" aria-label="${esc(label)}">${content}</div>`:''}`;
 }
 
@@ -2166,8 +2456,8 @@ function renderRefNodes(names,kind,source,depth,query,matches) {
   })).filter(({ref})=>matches(filterLabel('branch',ref))&&(!showOnlyFavorites||favoriteBranches.has(ref)));
   const leaf=({ref},label,level)=>treeRow(ref,label,kind==='tag'?'tag':'branch',level,isCurrentBranchRef(ref));
   if(!groupBranches) return refs.map(item=>leaf(item,item.name,depth)).join('');
-  return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children)=>
-    treeGroup(branchDirectory(kind,source,path),label,'folder',children(),level,query,path),leaf,depth);
+  return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children,count)=>
+    treeGroup(branchDirectory(kind,source,path),label,'folder',children(),level,query,path,count),leaf,depth);
 }
 
 function renderTree() {
@@ -2898,7 +3188,12 @@ function renderRows() {
     return `<button type="button" class="commit-row log-cols ${classes}" data-action="commit:${row.hash}" aria-pressed="${isSelected}" title="${esc(row.message)} · ${row.hash}">${diagram}${columns.map(id=>renderLogCell(row,id)).join('')}</button>`;
   }).join('')||empty('search','No matching commits');
   const folded=rows.reduce((total,row)=>total+(row.folded?.length||0),0);
-  $('log-count').textContent=`${commits.length} ${commits.length===1?'commit':'commits'}${folded?` · ${folded} collapsed`:''}`;
+  const scope=commits.length!==all.length?' of '+all.length+' loaded':p().native?.more?' loaded':'';
+  $('log-count').textContent=`${commits.length} ${commits.length===1?'commit':'commits'}${scope}${folded?` · ${folded} collapsed`:''}`;
+  const {ahead,behind}=tracking();
+  const branch=branchName();
+  $('log').querySelector('.log-context').innerHTML=`${icon('branch','xs')}<code class="ellipsis" title="${esc(branch)}">${esc(branch)}</code>
+    ${ahead?'<span class="plus">↑ '+ahead+' outgoing</span>':''}${behind?'<span class="behind">↓ '+behind+' incoming</span>':''}`;
 }
 
 function fileRow(entry, selected=false, depth=0) {
@@ -3539,7 +3834,7 @@ function renderLog() {
       ${toggleAttrs('Expand Branches',false,'left-panel')} ${leftVisible()?'hidden':''}>${icon('right','sm')}<span>Branches</span></button>
     <section class="pane center" aria-label="Commit timeline"><div class="log" id="log">${filters()}
       <div class="log-table" id="log-table"><div class="table-head log-cols" id="log-head"></div><div id="log-rows"></div></div>
-      <div class="log-footer"><span id="log-count" aria-live="polite"></span></div>
+      <div class="log-footer"><span id="log-count" aria-live="polite"></span><div class="log-context"></div></div>
     </div><section class="diff" id="diff-dock" aria-label="File diff"></section></section>
     <aside class="pane inspector" id="right-panel" aria-label="Log Inspector" ${rightVisible()?'':'hidden'}>
       <div class="inspector-body" id="inspector-content"></div></aside>${workspaceSplitters(leftVisible(),rightVisible())}`;
@@ -4894,7 +5189,7 @@ function worktreeAction(action, values={}) {
     const message=before===data.worktrees.length?'No stale worktrees':`Pruned ${before-data.worktrees.length} worktree(s)`;
     publish('git worktree prune',message,message);
   } else if(action==='remove') {
-    const task=notifications.start('Remove worktree',p().name,tree.path,{expand:true});
+    const task=notifications.start('Remove worktree',p().name,tree.path,{expand:true,origin:p().id,inspect:true});
     const command='git worktree remove '+gitPath(tree.path);
     if(tree.locked) {
       const reason='Unlock this worktree before removing it.';
@@ -5130,9 +5425,8 @@ function applyLogOption(type,key) {
   positionMenu(activeMenu.anchor);
 }
 
-function projectOptions(query='') {
-  const match=project=>`${project.name} ${project.path}`.toLowerCase().includes(query.toLowerCase());
-  const ordered=state.age.map(id=>projects.find(pr=>pr.id===id)).filter(pr=>pr&&match(pr));
+function recentProjectOptions() {
+  const ordered=state.age.map(id=>projects.find(pr=>pr.id===id)).filter(Boolean);
   const list=(title,entries)=>entries.length?`<div class="pop-heading">${title}</div>${entries.map(project=>{
     let status='';
     if(state.openProjects.includes(project.id)) status='<span class="open-tag">Open</span>';
@@ -5143,7 +5437,7 @@ function projectOptions(query='') {
   return (list('Pinned',ordered.filter(pr=>state.pin.has(pr.id)))+list('Recent projects',ordered.filter(pr=>!state.pin.has(pr.id)))) || '<div class="pop-heading">No matching projects</div>';
 }
 function projectMenu() {
-  return `${searchField('project-search','Find a project…')}<div id="project-options">${projectOptions()}</div><div class="pop-sep"></div>${popItem('open','Open project directory…','folder')}${popItem('path','Open project by path…','folder')}`;
+  return `${searchField('project-search','Search projects by name, path or branch')}<div id="project-options">${projectOverview(projects,state,icon,esc)}</div><div class="pop-sep"></div>${popItem('open','Open project directory…','folder')}${popItem('path','Open project by path…','folder')}`;
 }
 
 function diffFileMenu() {
@@ -5784,7 +6078,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     if(key==='projects') openMenu(key,source||$('project-add'),projectMenu(),true);
     else if(key==='quick-branches') openMenu(key,source||$('top-actions').querySelector('.branch-quick'),branchMenu());
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
-      recentProjectsMenu(projectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
+      recentProjectsMenu(recentProjectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
       popSeparator+popItem('settings','Settings…','settings'));
     else if(key==='filter') openMenu(action,source,filterMenu(value));
@@ -6335,7 +6629,10 @@ document.addEventListener('input',event=>{
     clearTimeout(searchTimers.get(project));
     searchTimers.set(project,setTimeout(()=>rememberSearch(value,project),300));
   } else if(id==='branch-search') {state.refQuery=value;renderTree();}
-  else if(id==='project-search') $('project-options').innerHTML=projectOptions(value);
+  else if(id==='project-search') {
+    $('project-options').innerHTML=projectOverview(projects,state,icon,esc,value);
+    if(activeMenu) positionMenu(activeMenu.anchor);
+  }
   else if(id==='commit-message') state.message=value;
 });
 
@@ -6408,6 +6705,9 @@ document.addEventListener('keydown',event=>{
       const parent=target.closest('.menu-subtree')?.previousElementSibling;
       if(target.matches('.menu-directory[aria-expanded=true]')) {event.preventDefault();setMenuDirectory(target,false);}
       else if(parent) {event.preventDefault();parent.focus();}
+    }
+    if(key==='Enter'&&target.id==='project-search'&&!event.isComposing) {
+      event.preventDefault();$('project-options').querySelector('button')?.click();return;
     }
     if(key==='ArrowDown'&&target.id==='project-search') {event.preventDefault();$('popover').querySelector('button')?.focus();}
     return;

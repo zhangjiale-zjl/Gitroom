@@ -1,0 +1,79 @@
+.changes-workspace > .side {container: changes / inline-size}
+.change-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.change-filter-bar .change-search {flex: 3 1 210px; padding-inline: 7px 4px; gap: 4px}
+.change-search input {flex: 1; min-width: 0}
+.change-search input::-webkit-search-cancel-button {display: none}
+.change-search .icon-btn {width: 19px; min-height: 21px}
+#change-matches {font-size: 11px; white-space: nowrap; color: var(--muted)}
+.change-filter-bar .change-scope {
+  flex: 1 1 170px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--chrome);
+}
+.change-filter-bar .change-scope button {flex: auto; padding: 3px 4px}
+.changes-workspace .change-summary {
+  padding: 2px 4px;
+  gap: 5px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.change-summary strong {color: var(--text)}
+.change-summary .stats {margin-inline-start: auto; font-size: 10px}
+.change-summary .icon-btn {width: 20px; min-height: 22px}
+.changes-workspace .files {padding-inline: 0}
+.changes-workspace .file-directory {background-color: var(--hover); border-radius: 0}
+.changes-workspace .file-directory:hover {background-color: var(--selected)}
+.changes-workspace .file-directory .ellipsis {font-weight: 600}
+.changes-workspace mark {background: color-mix(in srgb, var(--gold) 21%, transparent); color: inherit; border-radius: 2px}
+.changes-workspace .file-row.selected .basename {font-weight: 600}
+.changes-workspace [data-kind=A] {color: var(--mint)}
+.changes-workspace [data-kind=D] {color: var(--red)}
+.changes-workspace [data-kind=M] {color: var(--graph-blue)}
+.change-footer, .change-hidden, .change-staged-total {display: flex; flex-wrap: wrap; align-items: center; gap: 5px}
+.change-footer {
+  flex: none;
+  padding: 5px 9px;
+  min-height: 28px;
+  border-top: 1px solid var(--line);
+  background: var(--chrome);
+  font-size: 11px;
+  color: var(--muted);
+}
+.change-footer .change-hidden button {color: var(--graph-blue); min-height: 21px}
+.change-footer .change-hidden button:hover {text-decoration: underline}
+.change-staged-total {margin-inline-start: auto}
+.change-staged-total .icon {color: var(--mint)}
+.change-staged-total .stats {font-size: 10px}
+#change-no-results {margin: 12px; font-size: 12px; color: var(--muted)}
+#commit-filter-note {margin: 0; color: var(--muted); font-size: 12px}
+#commit-filter-note[data-hidden] {color: var(--gold)}
+@container changes (max-width: 234px) {
+  .changes-workspace .pane-title.directory-title {gap:2px;padding-inline:4px}
+  .changes-workspace .pane-title.directory-title > svg {display:none}
+  .changes-workspace .pane-title.directory-title .icon-btn {width:21px}
+}
+@container changes (max-width: 195px) {
+  .change-filter-bar {padding-inline: 5px}
+  .change-filter-bar .change-scope {flex-wrap: wrap}
+  .change-filter-bar .change-scope button {padding-inline: 2px}
+  .change-summary > .icon {display: none}
+  .change-search > .icon {display: none}
+  #change-matches {font-size: 10px}
+}
+@container changes (max-width: 159px) {
+  .change-search {flex-wrap: wrap}
+  .change-search input {min-width: 58px}
+  #change-matches {order: 1; flex-basis: 100%; text-align: end}
+  .change-summary .stats {order: 1; flex-basis: 100%; justify-content: end; padding-bottom: 4px}
+  .change-summary .icon-btn {margin-inline-start: auto}
+  .change-footer .change-staged-total {margin-inline-start: 0}
+}

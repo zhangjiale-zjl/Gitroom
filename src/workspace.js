@@ -1,12 +1,18 @@
 import { native } from './native';
+import { annotateFile } from './annotate';
 import { TauriEvent } from '@tauri-apps/api/event';
 import { LogicalSize } from '@tauri-apps/api/window';
 import { openDetachedDiff } from './detached-diff';
 import { applyThemeMode, currentThemeMode } from './theme';
 import { openSampleSettings } from './settings-view';
 import { attachRecentProjectsMenu, recentProjectsMenu } from './recent-projects';
+import { displayTreeSummary } from './worktree-view';
+import { projectOverview, rememberOverview } from './project-overview';
 import { createProjectTabs } from './project-tabs';
-import { ChangeList } from './change-list';
+import { renderPushPreview } from './push-preview';
+import { ChangeList, changeRows } from './change-list';
+import { changeFilterBar, changeFilterStatus, changePathLabel, newChangeFilter } from './change-filter';
+import './change-filter.css';
 import { advancedWorkspace, workspaceTool } from './advanced';
 import { buildRepository, diffKey, revisionFilesKey } from './native-model';
 import { buildCommitGraph, isLogMerge, logParents, orderCommitRows } from './commit-graph';
@@ -17,7 +23,6 @@ import { ImagePreview } from './image-preview';
 import { directoryTree, orderedDirectories, directoryPaths, renderDirectoryTree, directoryOptions, directorySections, directoryLineTotals } from './directory-tree';
 
 const iconPaths = {
-  logo:'<path d="M7 7v10m0-5h6a4 4 0 0 0 4-4V7"/><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="5" r="2"/>',
   git:'<rect x="4.5" y="4.5" width="15" height="15" rx="3" transform="rotate(45 12 12)"/><path d="m8 8 7 7m-4-4v5"/><circle cx="11" cy="17" r="1"/><circle cx="16" cy="16" r="1"/>',
   branch:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m0-4h5a7 7 0 0 0 7-6"/>',
   history:'<path d="M3 12a9 9 0 1 1 2 5.7M3 6v6h6m3-5v5l4 2"/>',
@@ -67,7 +72,21 @@ const iconPaths = {
 };
 const icon = (name, size = '') => `<svg aria-hidden="true" class="icon ${size}" viewBox="0 0 24 24">${iconPaths[name] || iconPaths.commit}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
-const notifications = createTaskNotifications(icon, esc);
+const notifications = createTaskNotifications(icon, esc, (task, inspect) => {
+  if(task?.origin) switchProject(task.origin);
+  if(inspect) {
+    if(!allWorktrees().some(tree=>tree.path===task.detail)) {toast('Worktree is no longer available');return;}
+    state.worktree=task.detail;
+    switchView('worktrees');
+    return;
+  }
+  if(task?.sessionId) {
+    const consoles=getConsoles();
+    if(consoles.sessions.some(item=>item.id===task.sessionId)) consoles.active=task.sessionId;
+  }
+  if(!state.consoleOpen) toggleConsole();
+  else renderConsole('input');
+});
 let detachedDiff, openingDiff;
 const $ = id => detachedDiff?.document.getElementById(id) ?? document.getElementById(id);
 const workspaceNodes = selector => detachedDiff ? [...document.querySelectorAll(selector),
@@ -211,6 +230,7 @@ const tabs = [
 const paneKeys = ['left','right','diff','files','compare','console'];
 const projectPaneLayouts = new Map();
 const projectBranchLayouts = new Map();
+const previousBranches = new WeakMap();
 const projectLogPreferences = new Map();
 const projectChangesLayouts = new Map();
 const projectViews = new Map();
@@ -225,10 +245,10 @@ function newProjectView(project) {
     tab:'log', hash:'', selectedHashes:[], selectionAnchor:'', file:'', changeSide:'working',
     q:'', regex:false, matchCase:false, branch:'all', author:'', date:'', path:'', refQuery:'',
     selectedBranchNode:'branch:all', selectedBranchRefs:[], branchSelectionAnchor:'',
-    diffMode:'auto', diffCollapsed:false, diffHunk:{key:'',index:0},
+    diffMode:'side', diffCollapsed:false, diffHunk:{key:'',index:0},
     logScroll:{top:0,left:0}, hideLeft:false, hideRight:null, compactPanel:'',
     storage:'stash', entry:'', worktree:'', message:'', consoles:null,
-    logOptions:newLogViewOptions(project)
+    logOptions:newLogViewOptions(project), changeFilter:newChangeFilter()
   };
 }
 
@@ -417,6 +437,7 @@ function loadProjects(saved) {
     const known=new Set(projects.map(project=>project.id));
     for(const project of projects) {
       const {id}=project;
+      if(project.native) project.native.summary=saved.projectSummaries?.[id];
       const changes=saved.changesLayouts?.[id];
       if(changes) {
         const directories=side=>Array.isArray(changes.collapsed?.[side])
@@ -467,6 +488,7 @@ function saveProjects(immediate=false) {
       }]))
     };
     if(native.active) {
+      preferences.projectSummaries=Object.fromEntries(projects.filter(pr=>pr.native?.summary).map(pr=>[pr.id,pr.native.summary]));
       preferences.nativeProjects=projects.map(({id,name,path})=>({id,name,path}));
       scheduleDesktopSave(preferences,error=>toast(String(error)),immediate);
     } else {
@@ -492,15 +514,20 @@ function changeEntries() {
     .map(change=>({...change,side:staged?'index':'working',hunks:change.hunks.map((hunk,index)=>({...hunk,index})).filter(hunk=>hunk.staged===staged)})));
 }
 
+function changeDirectories() {
+  return state.changeFilter.active ? state.changeFilter.collapsed : changesLayout().collapsed;
+}
+
 function diffEntries() {
   if(state.tab==='changes') {
     const entries=changeEntries();
-    if(!changesLayout().groupFiles) return entries;
-    if(p().native && repo().groupedEntries) return repo().groupedEntries;
+    const filter=state.changeFilter;
+    if(!changesLayout().groupFiles) return filter.entries(entries);
+    if(p().native && repo().groupedEntries) return filter.entries(repo().groupedEntries);
     const flatten=node=>orderedDirectories(node).flatMap(([,folder])=>flatten(folder)).concat(node.items.map(({item})=>item));
     const ordered=['index','working'].flatMap(side=>flatten(directoryTree(entries.filter(entry=>entry.side===side),entry=>entry.item[1])));
     if(p().native) repo().groupedEntries=ordered;
-    return ordered;
+    return filter.entries(ordered);
   }
   if(state.tab==='stash') return storageEntry()?.files||[];
   if(state.tab!=='log'||!hasLogResults()) return [];
@@ -569,7 +596,6 @@ function renderChrome() {
   const statusReady=!p().native||p().native.statusReady;
   const {ahead,behind}=tracking();
   const delta=(n,cls,sign)=>n?`<span class="${cls}">${sign}${n}</span>`:'';
-  $('brand-icon').innerHTML=icon('logo','sm');
   $('brand-menu-indicator').innerHTML=icon('chevron','xs');
   $('project-add').innerHTML=icon('plus','sm');
   projectTabs.render();
@@ -592,6 +618,14 @@ function renderChrome() {
   $('status').append(notifications.button);
   if(region&&focus.dataset.action) region.querySelector(`[data-action="${CSS.escape(focus.dataset.action)}"]`)?.focus({preventScroll:true});
   if (!projectTabs.dragging) revealSelectedTab($('project-tabs'));
+  const search=$('project-search');
+  if(search&&activeMenu?.key==='projects') {
+    const options=$('project-options'),top=options.scrollTop;
+    const focused=options.contains(document.activeElement)?document.activeElement.dataset.action:null;
+    options.innerHTML=projectOverview(projects,state,icon,esc,search.value);
+    options.scrollTop=top;
+    if(focused) options.querySelector('[data-action="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
+  }
 }
 
 function renderGitAuthor(author) {
@@ -624,19 +658,19 @@ function treeRow(value,label,glyph,depth,current=false) {
     title="${esc(full)}" data-action="branch:${esc(value)}"
     ${branch?'data-branch-ref':''} aria-pressed="false" class="tree-row ${depth===undefined?'':'tree-node'}" style="--depth:${depth??0}"${current?' aria-current="true"':''}>
     ${icon(glyph,'sm')}<code class="ellipsis">${esc(label)}</code>${countLabel?`<span class="branch-counts" title="${countLabel}" aria-label="${countLabel}">${behind?`<span>↙${behind}</span>`:''}${ahead?`<span>↗${ahead}</span>`:''}</span>`:''}
-    ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}</span>`:''}</button>`;
+    ${current?`<span class="tree-meta" aria-label="Current branch">${icon('check','xs')}<span class="current-label">Current</span></span>`:''}</button>`;
   if(!branch) return row;
   const favorite=branchTreeLayout().favoriteBranches.has(value), labelText=favoriteActionLabel(favorite);
   return `<div class="branch-item">${row}<button type="button" class="icon-btn branch-favorite" data-action="branch-favorite:${esc(value)}"
     title="${labelText}" aria-label="${labelText}" aria-pressed="${favorite}">${icon('star','xs')}</button></div>`;
 }
 
-function treeGroup(action,label,glyph,content,depth,query,title=label) {
+function treeGroup(action,label,glyph,content,depth,query,title=label,count) {
   const expanded=Boolean(query)||!branchTreeLayout().collapsed.has(action);
   if(typeof content==='function') content=expanded?content():'';
   return `<button type="button" class="${depth===undefined?'tree-label':'tree-row tree-node tree-group'}" style="--depth:${depth??0}"
     data-action="${esc(action)}" title="${esc(title)}" aria-expanded="${expanded}">
-    ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(label)}</span></button>
+    ${icon(expanded?'chevron':'right','xs')}${icon(glyph,'sm')}<span class="ellipsis">${esc(label)}</span>${count===undefined?'':'<span class="badge">'+count+'</span>'}</button>
     ${expanded&&content?`<div role="group" aria-label="${esc(label)}">${content}</div>`:''}`;
 }
 
@@ -653,13 +687,22 @@ function renderRefNodes(names,kind,source,depth,query,matches) {
   })).filter(({ref})=>matches(filterLabel('branch',ref))&&(!showOnlyFavorites||favoriteBranches.has(ref)));
   const leaf=({ref},label,level)=>treeRow(ref,label,kind==='tag'?'tag':'branch',level,isCurrentBranchRef(ref));
   if(!groupBranches) return refs.map(item=>leaf(item,item.name,depth)).join('');
-  return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children)=>
-    treeGroup(branchDirectory(kind,source,path),label,'folder',children,level,query,path),leaf,depth);
+  return renderDirectoryTree(directoryTree(refs,item=>item.name),(label,path,level,children,count)=>
+    treeGroup(branchDirectory(kind,source,path),label,'folder',children,level,query,path,count),leaf,depth);
 }
 
 function renderTree() {
   const query=state.refQuery.trim().toLowerCase(), data=repo();
-  const {showOnlyFavorites}=branchTreeLayout();
+  const layout=branchTreeLayout();
+  const {showOnlyFavorites}=layout;
+  const previous=previousBranches.get(layout);
+  if(data.branch&&previous!==data.branch) {
+    if(previous) {
+      layout.collapsed.delete('section:Local');
+      for(const path of directoryPaths([data.branch],name=>name)) layout.collapsed.delete(branchDirectory('local','',path));
+    }
+    previousBranches.set(layout,data.branch);
+  }
   const match=name=>name.toLowerCase().includes(query);
   const group=(action,label,glyph,render,depth,title)=>{
     if(!query&&!showOnlyFavorites) return treeGroup(action,label,glyph,render,depth,query,title);
@@ -677,6 +720,10 @@ function renderTree() {
   tree.innerHTML=shortcuts+(content||`<div class="tree-empty">${query?'No matching branches':'No favorite branches'}</div>`);
   tree.branchRows=new Map(Array.from(tree.querySelectorAll('.tree-row,.tree-label'),row=>[row.dataset.action,row]));
   tree.groups=branchGroupActions();
+  if(!query&&!showOnlyFavorites) {
+    const totals={Local:Object.keys(data.heads).length,Remotes:data.remotes.reduce((n,r)=>n+Object.keys(r.branches).length,0),Tags:Object.keys(data.tags).length};
+    for(const [section,count] of Object.entries(totals)) tree.branchRows.get('section:'+section)?.insertAdjacentHTML('beforeend','<span class="badge">'+count+'</span>');
+  }
   const visible=ref=>tree.branchRows.has('branch:'+ref);
   state.selectedBranchRefs=state.selectedBranchRefs.filter(visible);
   if(!visible(state.branchSelectionAnchor)) state.branchSelectionAnchor=state.selectedBranchRefs.at(-1)||'';
@@ -1239,17 +1286,22 @@ function renderRows() {
   const load=$('load-log-page');
   if(load) load.hidden=!model?.more;
   const folded=rows.reduce((total,row)=>total+(row.folded?.length||0),0);
-  $('log-count').textContent=`${commits.length} ${commits.length===1?'commit':'commits'}${folded?` · ${folded} collapsed`:''}`;
+  const scope=commits.length!==all.length?' of '+all.length+' loaded':p().native?.more?' loaded':'';
+  $('log-count').textContent=`${commits.length} ${commits.length===1?'commit':'commits'}${scope}${folded?` · ${folded} collapsed`:''}`;
+  const {ahead,behind}=tracking();
+  const branch=branchName();
+  $('log').querySelector('.log-context').innerHTML=`${icon('branch','xs')}<code class="ellipsis" title="${esc(branch)}">${esc(branch)}</code>
+    ${ahead?'<span class="plus">↑ '+ahead+' outgoing</span>':''}${behind?'<span class="behind">↓ '+behind+' incoming</span>':''}`;
 }
 
-function fileRow(entry, selected=false, depth=0) {
+function fileRow(entry, selected=false, depth=0, term='') {
   const [kind,path]=entry.item;
   const split=path.lastIndexOf('/')+1;
   const side=entry.side||'commit';
   return `<button type="button" class="file-row ${selected?'selected':''}" data-action="file:${esc(side+':'+path)}"${depth?` style="--depth:${depth}"`:''}
     aria-pressed="${selected}" aria-label="${esc(path)}${entry.side?(entry.side==='index'?' · Staged':' · Unstaged'):''}" title="${esc(path)}">
-    <span class="status-letter">${kind}</span><span class="file-name"><span class="basename ellipsis">${esc(path.slice(split))}</span>
-    ${depth?'':`<small class="ellipsis">${esc(path.slice(0,split))}</small>`}</span>${lineCountStats(fileLineTotals(entry))}</button>`;
+    <span class="status-letter" data-kind="${esc(kind)}">${kind}</span><span class="file-name"><span class="basename ellipsis">${changePathLabel(path,split,path.length,term,esc)}</span>
+    ${depth?'':`<small class="ellipsis">${changePathLabel(path,0,split,term,esc)}</small>`}</span>${lineCountStats(fileLineTotals(entry))}</button>`;
 }
 
 function lineTotals(entry) {
@@ -1442,10 +1494,11 @@ function handlePaneKey(event) {
 
 const fileDirectoryPaths=files=>directoryPaths(files,entry=>entry.item[1]);
 
-function fileDirectoryRow(directoryAction,{name,path,depth,expanded,totals}) {
+function fileDirectoryRow(directoryAction,{name,path,depth,expanded,totals},term='') {
+  const label=changePathLabel(path,path.length-name.length,path.length,term,esc,true);
   return `<button type="button" class="tree-row file-directory" data-action="${directoryAction}:${esc(path)}"
     style="--depth:${depth}" aria-expanded="${expanded}" title="${esc(path)}">
-    ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${esc(name)}</span>${lineCountStats(totals)}</button>`;
+    ${icon(expanded?'chevron':'right','xs')}${icon('folder','sm')}<span class="ellipsis">${label}</span>${lineCountStats(totals)}</button>`;
 }
 
 function renderFileList(files,isSelected,{groupFiles,collapsedDirectories},directoryAction) {
@@ -1630,6 +1683,14 @@ function diffFileNav(path, position) {
     </button></div>`;
 }
 
+function annotationTarget(entry) {
+  if(state.tab!=='log'||!entry?.revision||state.selectedHashes.length!==1) return;
+  const [kind,path]=entry.item;
+  if(/\.(?:png|jpe?g|webp)$/i.test(path)) return;
+  const revision=kind==='D'?commit()?.parentOids?.[0]:entry.revision;
+  if(revision) return {revision,path};
+}
+
 function diffFileActions(side) {
   if (!side) return '';
   const working = side === 'working';
@@ -1704,7 +1765,8 @@ function renderDiff(offsets=[]) {
   if(!entry) {
     imagePreview.clear();
     delete surface.dataset.layout;
-    surface.innerHTML=empty('diff',state.tab==='changes'?'Working tree is clean':'Select a file to view changes');
+    const noChanges=state.changeFilter.active?'No matching changes':'Working tree is clean';
+    surface.innerHTML=empty('diff',state.tab==='changes'?noChanges:'Select a file to view changes');
     return;
   }
   const [kind,path,added,removed]=entry.item, hunks=entry.hunks;
@@ -1718,7 +1780,7 @@ function renderDiff(offsets=[]) {
   if(p().native&&(floating?diffWindowCollapsed():state.tab==='log'&&state.diffCollapsed)) {
     surface.dataset.layout='deferred';
     surface.innerHTML=floating?'':`<div class="diff-bar" role="group" aria-label="Diff tools">
-      ${diffFileNav(path,position)}<div class="diff-options">${diffCollapseButton(true,false)}
+      ${diffFileNav(path,position)}<div class="diff-options">${annotationTarget(entry)?iconBtn('annotate','user','Annotate'):''}${diffCollapseButton(true,false)}
       ${iconBtn('diff-window','popout','Open floating Diff')}${iconBtn('diff-fullscreen','maximize','Open fullscreen Diff')}</div>
       </div><div id="diff-dock-columns" hidden></div>`;
     applyPaneLayout();
@@ -1740,7 +1802,8 @@ function renderDiff(offsets=[]) {
   const working=entry.side==='working';
   const actions=diffFileActions(entry.side);
   const dockedLog=!floating&&state.tab==='log';
-  const display=`<div class="diff-options">${segment}${dockedLog?diffCollapseButton(state.diffCollapsed,false):''}
+  const annotate=annotationTarget(entry)?btn('annotate','user','Annotate'):'';
+  const display=`<div class="diff-options">${annotate}${segment}${dockedLog?diffCollapseButton(state.diffCollapsed,false):''}
     ${floating?'':iconBtn('diff-window','popout','Open floating Diff')+iconBtn('diff-fullscreen','maximize','Open fullscreen Diff')}</div>`;
   const row=state.tab==='log'?commit():null;
   const before=entry.side?(working?'Index':'HEAD'):row?(kind==='A'?'Empty':(rowsFor(p())[row.parents[0]]?.hash||row.parentOids?.[0])?.slice(0,8)||'Empty'):'Base';
@@ -2196,7 +2259,7 @@ function renderLog() {
       ${toggleAttrs('Expand Branches',false,'left-panel')} ${leftVisible()?'hidden':''}>${icon('right','sm')}<span>Branches</span></button>
     <section class="pane center" aria-label="Commit timeline"><div class="log" id="log">${filters()}
       <div class="log-table" id="log-table"><div class="table-head log-cols" id="log-head"></div><div id="log-rows"></div></div>
-      <div class="log-footer"><span id="log-count" aria-live="polite"></span>${p().native?'<button type="button" class="btn log-load" id="load-log-page" data-action="load-log-page">Load more</button>':''}</div>
+      <div class="log-footer"><span id="log-count" aria-live="polite"></span><div class="log-context"></div>${p().native?'<button type="button" class="btn log-load" id="load-log-page" data-action="load-log-page">Load more</button>':''}</div>
     </div><section class="diff" id="diff-dock" aria-label="File diff"></section></section>
     <aside class="pane inspector" id="right-panel" aria-label="Log Inspector" ${rightVisible()?'':'hidden'}>
       <div class="inspector-body" id="inspector-content"></div></aside>${workspaceSplitters(leftVisible(),rightVisible())}`;
@@ -2224,50 +2287,82 @@ function rememberLogScroll() {
 const advanced=advancedWorkspace({project:p,state,entry:selectedEntry,tree:()=>currentWorktree(),commit,selectedCommits,switchView,modal,form:operationDialog,close:closeDialog,toast,refresh:refreshNative,record,esc,icon,button:btn,directoryButtons,field:(...args)=>textField(...args)});
 
 function renderChangeFiles(container,files,selected,side) {
-  const {groupFiles,collapsed}=changesLayout();
-  const action='change-directory:'+side;
+  const {term}=state.changeFilter;
+  const rows=changeRows(files,{groupFiles:changesLayout().groupFiles,
+    collapsed:changeDirectories()[side],fileTotals:fileLineTotals});
+  const render=(row,selection)=>row.entry
+    ? fileRow(row.entry,row.entry===selection,row.depth,term)
+    : fileDirectoryRow('change-directory:'+side,row,term);
   if(!p().native||files.length<ChangeList.minFiles) {
-    container.innerHTML=renderFileList(files,entry=>entry===selected,
-      {groupFiles,collapsedDirectories:collapsed[side]},action);
+    container.innerHTML=rows.map(row=>render(row,selected)).join('');
     return;
   }
   const list=new ChangeList();
-  list.prepare(files,{groupFiles,collapsed:collapsed[side],fileTotals:fileLineTotals,
-    fileRow,folderRow:row=>fileDirectoryRow(action,row)});
+  list.prepare(rows,render);
   container.replaceChildren(list);
 }
 
 function changeDirectoryAvailability(entries) {
-  const {groupFiles,collapsed}=changesLayout();
-  if(!groupFiles) return {};
+  if(!changesLayout().groupFiles) return {};
+  const collapsed=changeDirectories();
   const states=['index','working'].map(side=>
     directoryAvailability(fileDirectoryPaths(entries.filter(entry=>entry.side===side)),collapsed[side]));
   return {expand:states.some(state=>state.expand),collapse:states.some(state=>state.collapse)};
 }
 
-function updateChangeFileLists({sides=['index','working'],reveal=false}={}) {
+function changeStats(files) {
+  let added=0, deleted=0;
+  for(const file of files) {
+    const totals=fileLineTotals(file);
+    if(!totals) return lineCountStats(null);
+    added+=totals[0];
+    deleted+=totals[1];
+  }
+  return counts(added,deleted);
+}
+
+function changeSummary(side,files) {
+  const staged=side==='index', filtered=state.changeFilter.active;
+  const label=staged?'Unstage all':'Stage all';
+  const title=filtered?label+' · Clear filters first':label;
+  return `${icon(staged?'check':'changes','sm')}<strong>${staged?'Staged':'Unstaged'}</strong>
+    <span class="badge">${files.length}</span><span class="spacer"></span>${files.length?changeStats(files):''}
+    ${iconBtn(staged?'unstage-all':'stage-all',staged?'minus':'plus',title,'',filtered||!files.length)}`;
+}
+
+function updateChangeFileLists({sides=['index','working'],reveal=false,reset=false}={}) {
   const entries=diffEntries(), selected=selectedEntry(entries);
   const panel=$('left-panel');
-  const body=panel.querySelector('.side-body'), scroll=body.scrollTop;
+  const body=panel.querySelector('.side-body'), scroll=reset?0:body.scrollTop;
   panel.querySelector('[data-action="change-group"]').setAttribute('aria-pressed',changesLayout().groupFiles);
   updateDirectoryButtons(panel.querySelector('.directory-title > .directory-buttons'),changeDirectoryAvailability(entries));
+  const staged=changeEntries().filter(entry=>entry.side==='index');
+  changeFilterStatus(panel,state.changeFilter,entries,repo().changes.length,staged.length,$('commit-filter-note'));
+  $('change-staged-total').innerHTML=staged.length?`${icon('check','xs')}${staged.length} staged ${changeStats(staged)}`:'';
   for(const side of sides) {
-    const container=panel.querySelector(`[data-change-files="${side}"]`);
-    renderChangeFiles(container,entries.filter(entry=>entry.side===side),selected,side);
+    const files=entries.filter(entry=>entry.side===side);
+    panel.querySelector(`[data-change-summary="${side}"]`).innerHTML=changeSummary(side,files);
+    renderChangeFiles(panel.querySelector(`[data-change-files="${side}"]`),files,selected,side);
   }
   body.scrollTop=scroll;
   for(const list of body.querySelectorAll('gitroom-change-list')) list.select(selected,reveal);
   if(reveal) body.querySelector('.file-row.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 
+function applyChangeFilter(query='',scope='all') {
+  state.changeFilter=newChangeFilter(query,scope);
+  const input=$('change-search');
+  if(input.value!==query) input.value=query;
+  updateChangeFileLists({reveal:true,reset:true});
+  renderDiff();
+}
+
 function renderChanges() {
-  const entries=diffEntries(), staged=stagedFiles().length;
-  const group=(side,label,glyph,action,actionLabel)=>{
-    const files=entries.filter(entry=>entry.side===side);
-    return `<div class="subhead">${icon(glyph,'sm')}<strong>${label}</strong><span class="badge">${files.length}</span><span class="spacer"></span>
-      ${iconBtn(action,side==='index'?'minus':'plus',actionLabel,'',!files.length)}</div>
-      <div class="files" data-change-files="${side}"></div>`;
-  };
+  const active=document.activeElement;
+  const caret=active?.id==='change-search'?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
+  const staged=stagedFiles().length;
+  const group=side=>`<div class="subhead change-summary" data-change-summary="${side}"></div>
+    <div class="files" data-change-files="${side}"></div>`;
   $('workspace').className='workspace resizable-workspace changes-workspace';
   $('workspace').innerHTML=`<aside class="pane side" id="left-panel" aria-label="Local changes" ${leftVisible()?'':'hidden'}>
     <div class="pane-title directory-title">${icon('changes','sm')}<strong>Local changes</strong><span class="badge">${repo().changes.length}</span>
@@ -2275,18 +2370,30 @@ function renderChanges() {
         aria-label="Group changes by directory" title="Group changes by directory"
         aria-pressed="${changesLayout().groupFiles}">${icon('folder','sm')}</button>
       ${directoryButtons('change-directories',{})}</div>
-    <div class="side-body">${p().native?advanced.changeTools():''}${group('index','Staged','check','unstage-all','Unstage all')}${group('working','Unstaged','changes','stage-all','Stage all')}</div></aside>
+    ${changeFilterBar(state.changeFilter,icon,esc)}
+    <div class="side-body">${p().native?advanced.changeTools():''}${group('index')}${group('working')}
+      <p id="change-no-results" hidden>No matching changes</p></div>
+    <div class="change-footer">
+      <div class="change-hidden" hidden>${icon('filter','xs')}<span id="change-hidden-count"></span>
+        <button type="button" data-action="clear-change-filters" title="Clear filters to stage or unstage all files">Clear filters</button></div>
+      <span class="change-staged-total" id="change-staged-total"></span>
+    </div></aside>
     <section class="pane center" aria-label="Working tree"><div class="diff working-diff" id="diff-dock" aria-label="Working tree Diff"></div></section>
     <aside class="pane inspector" id="right-panel" aria-label="Commit editor" ${rightVisible()?'':'hidden'}>
       <div class="pane-title">${icon('commit','sm')}<strong>Commit</strong></div>
       <div class="inspector-body"><form class="commit-form" id="commit-form">
         <div class="commit-target">${icon('branch','sm')}<code>${esc(branchName())}</code><span class="spacer"></span>
           <span class="badge">${staged} staged ${staged===1?'file':'files'}</span></div>
+        <p id="commit-filter-note" role="status" hidden></p>
         <label for="commit-message">Commit message</label><textarea id="commit-message" placeholder="Describe the staged changes…">${esc(state.message)}</textarea>
-        <div class="button-group"><button class="btn primary" type="submit" aria-keyshortcuts="Control+Enter"${staged?'':' disabled'}>${icon('commit','sm')} Commit</button><kbd>Ctrl+Enter</kbd></div>
+        <div class="button-group"><button class="btn primary" type="submit" aria-describedby="commit-filter-note" aria-keyshortcuts="Control+Enter"${staged?'':' disabled'}>${icon('commit','sm')} Commit</button><kbd>Ctrl+Enter</kbd></div>
       </form></div></aside>${workspaceSplitters(leftVisible(),rightVisible())}`;
   updateChangeFileLists({reveal:Boolean(state.file)});
   renderDiff();
+  if(caret) {
+    $('change-search').focus({preventScroll:true});
+    $('change-search').setSelectionRange(...caret);
+  }
 }
 
 const storageItems=()=>repo()[state.storage];
@@ -2349,26 +2456,55 @@ function renderStorage() {
 }
 
 function renderWorktrees() {
-  const tree=currentWorktree();
-  const list=allWorktrees().map(item=>masterRow('worktree:'+item.path,'folder',pathName(item.path),
-    item.branch+' · '+item.path,item.path===tree.path,
-    removingWorktrees.has(item.path)?'Removing…':item.current?'Current':'Linked')).join('');
+  const trees=allWorktrees(), tree=currentWorktree();
+  const label=item=>removingWorktrees.has(item.path)?'Removing…':item.missing?'Missing':item.current?'Current':item.locked?'Locked':'Linked';
+  const list=trees.map(item=>masterRow('worktree:'+item.path,'folder',pathName(item.path),
+    item.branch||item.path,item.path===tree.path,label(item))).join('');
   const controls=iconBtn('worktree-add','plus','New worktree')+btn('worktree-prune','refresh','Prune');
-  const actions=worktreeActions(tree).map(([id,label,glyph])=>btn(id,glyph,label)).join('')+btn('submodules','layers','Submodules');
-  const removing = removingWorktrees.has(tree.path);
-  let status = tree.current ? 'Clean working tree' : 'Available';
-  if (removing) status = 'Removing…';
-  else if (tree.missing) status = 'Directory missing';
-  else if (tree.current && repo().changes.length) status = repo().changes.length + ' changed files';
-  const detail=`<div class="detail-scroll"><header class="detail-heading"><h1>${esc(pathName(tree.path))}</h1><span class="badge">${tree.current?'Current':'Linked'}</span>
-    <div class="button-group">${actions}</div></header>
-    ${facts([['Path',tree.path],['Branch',tree.branch],['Status',status],['Lock',tree.locked?'Locked':'Unlocked']])}</div>`;
+  const actions=btn('worktree-open','','Open project','primary')+
+    btn('worktree-folder:'+tree.path,'folder','Show in Explorer')+
+    worktreeActions(tree).slice(1).map(([id,text,glyph])=>btn(id,glyph,text)).join('')+
+    btn('submodules','layers','Submodules');
+  const detail=`<div class="detail-scroll worktree-details">
+    <header class="detail-heading"><div class="tree-line"><h1>${esc(pathName(tree.path))}</h1>
+      <span class="badge">${label(tree)}</span><span class="spacer"></span>
+      ${iconBtn('tree-refresh','refresh','Refresh worktree')}</div>
+      <div class="tree-line tree-path">${icon('folder','sm')}<code>${esc(tree.path)}</code>
+        ${iconBtn('tree-copy','copy','Copy worktree path')}</div>
+      <div class="button-group">${actions}</div></header>
+    <div id="worktree-summary" aria-live="polite"></div></div>`;
   renderMaster('Worktrees','worktrees',controls,list,detail);
-  if (removing) {
-    for (const button of $('workspace').querySelectorAll('.detail-heading [data-action^="worktree-"]')) {
-      button.disabled = true;
-    }
+  const sidebar=$('left-panel');
+  sidebar.classList.add('worktree-list');
+  sidebar.querySelector('.pane-title strong').insertAdjacentHTML('afterend','<span class="badge">'+trees.length+'</span>');
+  sidebar.insertAdjacentHTML('beforeend',`<div class="tree-foot">${trees.filter(item=>item.locked).length} locked · ${trees.filter(item=>item.missing).length} missing</div>`);
+  const panel=$('worktree-summary');
+  const removing=removingWorktrees.has(tree.path);
+  for(const button of panel.parentElement.querySelectorAll('[data-action^="worktree-"]')) {
+    button.disabled=removing||tree.missing&&!button.matches('[data-action="worktree-lock"]')||
+      button.dataset.action==='worktree-remove'&&tree.locked||
+      button.dataset.action.startsWith('worktree-folder:')&&!p().native;
   }
+  if(removing||tree.missing) {
+    panel.textContent=removing?'Removing…':'Directory missing. Review stale registrations with Prune.';
+    return;
+  }
+  const origin=p();
+  const show=data=>{
+    if(panel.isConnected) displayTreeSummary(panel,data,{esc,icon,counts});
+  };
+  if(origin.native&&!tree.current) {
+    panel.textContent='Reading worktree…';
+    workspaceTool(origin.id,{op:'worktreeDetails',path:tree.path}).then(show,error=>{
+      if(panel.isConnected) panel.textContent=String(error);
+    });
+    return;
+  }
+  const row=origin.repo.rows?.[origin.repo.head];
+  const changes=origin.native?origin.native.snapshot.changes:tree.current?changeEntries().map(entry=>({
+    path:entry.item[1],working:entry.item[0],workingTotals:fileLineTotals(entry)
+  })):[];
+  show({branch:tree.branch,head:row?.hash,subject:row?.message,changes});
 }
 
 function renderWorkspace(focusAction='') {
@@ -2846,20 +2982,24 @@ function renderPushDialog() {
   draft.force=null;
   const remotes=repo().remotes.map(({name})=>`<option value="${esc(name)}"${name===draft.remote?' selected':''}>${esc(name)}</option>`).join('');
   modal('Push Commits to '+draft.project.name,'up',`<form id="operation-form" data-operation="branch-push">
-    <div class="push-source">${icon('branch','sm')}<strong>Source</strong><code>${esc(draft.branch)}</code></div>
     <div class="push-destination">
-      <label class="dialog-label">Remote<select name="remote">${remotes}</select></label>
-      <label class="dialog-label">Target branch<input name="target" type="text" value="${esc(draft.target)}" required autocomplete="off"></label>
+      <div class="push-source" title="Source · ${esc(draft.branch)}">${icon('branch','sm')}<code class="ellipsis">${esc(draft.branch)}</code>${icon('right','sm')}</div>
+      <label class="push-remote">${icon('cloud','sm')}<select aria-label="Remote" name="remote">${remotes}</select></label>
+      <div class="push-target">
+        <input aria-label="Target branch" name="target" type="text" value="${esc(draft.target)}" required autocomplete="off" placeholder="Target branch">
+        <label id="push-existing-label" title="Choose an existing branch">${icon('chevron','sm')}<select aria-label="Existing branches" name="existingTarget"></select></label>
+      </div>
+      <button type="button" class="icon-btn" id="push-refresh" aria-label="Refresh preview from local refs" title="Refresh preview from local refs">${icon('refresh','sm')}</button>
     </div>
-    <label class="dialog-label" id="push-existing-label">Existing branches<select name="existingTarget"></select></label>
-    <label class="push-upstream"><input type="checkbox" name="setUpstream"${draft.setUpstream?' checked':''}> Set as upstream</label>
-    <div id="push-preview" class="push-preview" role="status"></div>
+    <div id="push-preview" role="region" aria-label="Push preview"></div>
     <div class="form-error" role="status" id="operation-error"></div></form>`,
-    `<div class="push-split">
+    `<label class="push-upstream" title="Run the local pre-push hook for this push"><input form="operation-form" type="checkbox" name="runHooks"${draft.skipHooks?'':' checked'}> Run Git hooks</label>
+      <label class="push-upstream"><input form="operation-form" type="checkbox" name="setUpstream"${draft.setUpstream?' checked':''}> Set as upstream</label>
+      <span class="spacer"></span>${btn('close-dialog','','Cancel')}<div class="push-split">
       <button type="submit" form="operation-form" class="btn primary" id="push-submit">Push</button>
       <details class="push-options"><summary class="btn primary" aria-label="Push options">${icon('chevron','sm')}</summary>
         <div class="push-options-menu">${btn('push-force-review','up','Force Push…')}<small id="push-force-note"></small></div>
-      </details></div>${btn('close-dialog','','Cancel')}`);
+      </details></div>`);
   const form=$('operation-form'), remote=form.elements.remote, target=form.elements.target;
   const picker=form.elements.existingTarget;
   function syncPicker(rebuild=false) {
@@ -2881,6 +3021,14 @@ function renderPushDialog() {
     if(picker.value) target.value=picker.value;
     refreshPushPreview(form);
   });
+  $('push-refresh').addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    if(draft.project.native) await refreshNative(draft.project,true);
+    if(!form.isConnected||draft!==pushDraft) return;
+    button.disabled=false;
+    syncPicker(true);refreshPushPreview(form);
+  });
   syncPicker(true);refreshPushPreview(form);
 }
 
@@ -2899,58 +3047,63 @@ function pushParameters(form) {
   const {branch}=draft, remote=form.elements.remote.value, target=form.elements.target.value.trim();
   const sourceTip=branchTip('local:'+branch);
   if(!sourceTip||!findRemote(remote)||target==='HEAD'||!validBranch(target)) return;
-  return {branch,remote,target,sourceTip,setUpstream:form.elements.setUpstream.checked};
+  return {branch,remote,target,sourceTip,setUpstream:form.elements.setUpstream.checked,skipHooks:!form.elements.runHooks.checked};
 }
 
-async function refreshPushPreview(form) {
+function refreshPushPreview(form) {
   const draft=pushDraft, destination=pushParameters(form);
   const preview=$('push-preview'), forceButton=$('dialog').querySelector('[data-action=push-force-review]');
   $('operation-error').textContent='';
-  $('push-submit').disabled=!destination;
+  const submit=$('push-submit');
+  submit.disabled=!destination;
+  submit.textContent='Push';
   const lease=destination&&pushTargetTip(destination.remote,destination.target);
-  const review=destination&&lease?{...destination,lease}:null;
+  const review=destination&&{...destination,lease};
   draft.review=review;
-  forceButton.disabled=!review;
-  $('push-force-note').textContent=review?'Uses the reviewed remote tip as a lease.':'Fetch the target branch before forcing a push.';
+  forceButton.disabled=!lease;
+  $('push-force-note').textContent=lease?'Uses the reviewed remote tip as a lease.':'Fetch the target branch before forcing a push.';
   if(!destination) {preview.textContent='Choose a remote and enter a valid branch name.';return;}
-  if(!review) {preview.textContent='No local tracking reference for this target. Push can create a new branch.';return;}
-  const label=`Remote tip ${lease.slice(0,8)}`;
-  preview.textContent=label;
-  try {
-    const model=draft.project.native;
-    const history=model?await workspaceTool(draft.project.id,{op:'compareBranches',before:lease,after:destination.sourceTip,view:{kind:'history'}}):
-      previewSamplePush(destination);
-    if(pushDraft!==draft||draft.review!==review||!form.isConnected||!$('dialog').open) return;
-    const [incoming,outgoing]=history;
-    preview.innerHTML=`<div class="push-preview-heading"><code>${esc(label)}</code>
-      <span>${outgoing.total} outgoing · ${incoming.total} remote-only</span></div>
-      ${outgoing.commits.length?`<ul class="comparison-list">${outgoing.commits.map(([oid,message])=>
-        `<li><code>${esc(oid.slice(0,8))}</code>${esc(message)}</li>`).join('')}</ul>`:''}
-      ${outgoing.total>outgoing.commits.length?`<small>Showing the latest ${outgoing.commits.length} outgoing commits.</small>`:''}`;
-  } catch {
-    if(pushDraft===draft&&draft.review===review&&form.isConnected) preview.textContent=label+' · Commit preview unavailable.';
+  if(!lease) {
+    preview.textContent='No local tracking reference for this target. Fetch to compare an existing branch, or push to create a new branch.';
+    return;
   }
+  const current=()=>pushDraft===draft&&p()===draft.project&&draft.review===review&&form.isConnected&&$('dialog').open;
+  const compare=draft.project.native?view=>workspaceTool(draft.project.id,{
+    op:'compareBranches',before:lease,after:destination.sourceTip,view
+  }):samplePushComparison(destination);
+  renderPushPreview(preview,review,{compare,current,submit,icon,esc,counts,groupedPaths,unifiedPatch});
 }
 
-function previewSamplePush({branch,remote,target}) {
-  const rows=rowsFor(p()), local=ancestry(rows,repo().heads[branch]), other=ancestry(rows,findRemote(remote).branches[target]);
-  return [[other,local],[local,other]].map(([include,exclude])=>{
-    const commits=[...include].filter(index=>!exclude.has(index)).map(index=>rows[index])
-      .sort(dateOrder).map(row=>[row.hash,row.message]);
-    return {total:commits.length,commits:commits.slice(0,200)};
-  });
+function samplePushComparison({branch,remote,target}) {
+  const rows=rowsFor(p()), before=findRemote(remote).branches[target], after=repo().heads[branch];
+  const local=ancestry(rows,after), other=ancestry(rows,before);
+  const entries=revisionChanges(before,after);
+  return async view=>{
+    if(view.kind==='files') return entries.map(entry=>[...entry.item,...lineTotals(entry)]);
+    if(view.kind==='file') return entries.find(entry=>entry.item[1]===view.path);
+    return [[other,local],[local,other]].map(([include,exclude])=>{
+      const commits=[...include].filter(index=>!exclude.has(index)).map(index=>rows[index])
+        .sort(dateOrder).map(row=>[row.hash,row.message]);
+      return {total:commits.length,commits};
+    });
+  };
+}
+
+function matchesPushReview(destination,review) {
+  return destination&&review&&destination.remote===review.remote&&destination.target===review.target&&
+    destination.sourceTip===review.sourceTip&&pushTargetTip(review.remote,review.target)===review.lease;
 }
 
 function openForcePushReview() {
   const form=$('operation-form'), destination=pushParameters(form), review=pushDraft?.review;
-  if(!destination||!review||destination.remote!==review.remote||destination.target!==review.target||
-    destination.sourceTip!==review.sourceTip||pushTargetTip(review.remote,review.target)!==review.lease) {
+  if(!review?.lease||!matchesPushReview(destination,review)) {
     $('operation-error').textContent='The push target changed. Review the branch and try again.';return;
   }
-  Object.assign(pushDraft,{remote:destination.remote,target:destination.target,setUpstream:destination.setUpstream,
+  Object.assign(pushDraft,{remote:destination.remote,target:destination.target,setUpstream:destination.setUpstream,skipHooks:destination.skipHooks,
     force:{...destination,lease:review.lease}});
   modal('Force Push','up',`<form id="operation-form" data-operation="branch-force-push">
     <p><code>${esc(destination.branch)}</code> → <code>${esc(destination.remote+'/'+destination.target)}</code></p>
+    ${destination.skipHooks?'<p class="behind">The local pre-push hook will be skipped for this push.</p>':''}
     <p>Expected remote tip <code>${esc(review.lease.slice(0,12))}</code></p>
     <p>This can replace commits on the remote branch. Git will reject the push if the remote tip changed.</p>
     <div class="form-error" id="operation-error" role="status"></div></form>`,
@@ -2963,7 +3116,7 @@ function submitPush(form,forced,error) {
   const request=forced?draft?.force:pushParameters(form);
   if(!request||draft?.project!==p()) {error.textContent='Choose a valid source and destination.';return;}
   const {branch,remote,target,sourceTip,lease}=request;
-  if(!findRemote(remote)||branchTip('local:'+branch)!==sourceTip||(forced&&pushTargetTip(remote,target)!==lease)) {
+  if(!findRemote(remote)||branchTip('local:'+branch)!==sourceTip||(forced?pushTargetTip(remote,target)!==lease:!matchesPushReview(request,draft.review))) {
     error.textContent='The source branch or reviewed remote tip changed. Review the push again.';return;
   }
   pushDraft=null;
@@ -2979,10 +3132,10 @@ function pushBranch(request) {
   pushSampleBranch(request);
 }
 
-function pushSampleBranch({branch:name,remote:remoteName,target,setUpstream,lease}) {
+function pushSampleBranch({branch:name,remote:remoteName,target,setUpstream,lease,skipHooks}) {
   const data=repo(), local=data.heads[name], source=findRemote(remoteName);
   const flag=lease?` --force-with-lease=refs/heads/${target}:${lease}`:'';
-  const command=`git push${flag}${setUpstream?' --set-upstream':''} ${gitPath(source.name)} ${gitPath(name+':'+target)}`;
+  const command=`git push${flag}${skipHooks?' --no-verify':''}${setUpstream?' --set-upstream':''} ${gitPath(source.name)} ${gitPath(name+':'+target)}`;
   const remote=source.advertised[target], rows=rowsFor(p());
   const reachable=ancestry(rows,local), upstream=ancestry(rows,remote);
   if(lease&&rows[remote]?.hash!==lease) {gitFailure(command,'The remote branch changed. Fetch and review it again.');return;}
@@ -3690,7 +3843,7 @@ function removeNativeWorktree(origin, path) {
   const model = origin.native;
   model.removals++;
   const session = nativeSessionFor(origin);
-  const task = notifications.start('Remove worktree', origin.name, path, {queued:true, expand:true});
+  const task = notifications.start('Remove worktree', origin.name, path, {queued:true, expand:true, origin:origin.id, sessionId:session?.id, inspect:true});
   refreshWorktreeList();
 
   function finish(error) {
@@ -3742,7 +3895,7 @@ function worktreeAction(action, values={}) {
     const message=before===data.worktrees.length?'No stale worktrees':`Pruned ${before-data.worktrees.length} worktree(s)`;
     publish('git worktree prune',message,message);
   } else if(action==='remove') {
-    const task=notifications.start('Remove worktree',p().name,tree.path,{expand:true});
+    const task=notifications.start('Remove worktree',p().name,tree.path,{expand:true,origin:p().id,inspect:true});
     const command='git worktree remove '+gitPath(tree.path);
     if(tree.locked) {
       const reason='Unlock this worktree before removing it.';
@@ -3908,7 +4061,9 @@ function showContextMenu(anchor, point) {
       label='File';
       if(state.tab==='log') {
         items=[['diff-window','Open Diff in Floating Window','popout'],['compare-file-local','Compare with Local','diff'],
-          ['file-history','Show History for File','history'],null,['revert-file','Revert Selected Changes','undo'],
+          ['file-history','Show History for File','history'],
+          ...(annotationTarget(selectedEntry())?[['annotate','Annotate','user']]:[]),
+          null,['revert-file','Revert Selected Changes','undo'],
           ['create-file-patch','Create Patch…','diff'],['copy-path','Copy Path','copy']];
         break;
       }
@@ -3986,9 +4141,8 @@ function applyLogOption(type,key) {
   positionMenu(activeMenu.anchor);
 }
 
-function projectOptions(query='') {
-  const match=project=>`${project.name} ${project.path}`.toLowerCase().includes(query.toLowerCase());
-  const ordered=state.age.map(id=>projects.find(pr=>pr.id===id)).filter(pr=>pr&&match(pr));
+function recentProjectOptions() {
+  const ordered=state.age.map(id=>projects.find(pr=>pr.id===id)).filter(Boolean);
   const list=(title,entries)=>entries.length?`<div class="pop-heading">${title}</div>${entries.map(project=>{
     let status='';
     if(state.openProjects.includes(project.id)) status='<span class="open-tag">Open</span>';
@@ -3999,7 +4153,7 @@ function projectOptions(query='') {
   return (list('Pinned',ordered.filter(pr=>state.pin.has(pr.id)))+list('Recent projects',ordered.filter(pr=>!state.pin.has(pr.id)))) || '<div class="pop-heading">No matching projects</div>';
 }
 function projectMenu() {
-  return `${searchField('project-search','Find a project…')}<div id="project-options">${projectOptions()}</div><div class="pop-sep"></div>${popItem('open','Open project directory…','folder')}${popItem('path','Open project by path…','folder')}`;
+  return `${searchField('project-search','Search projects by name, path or branch')}<div id="project-options">${projectOverview(projects,state,icon,esc)}</div><div class="pop-sep"></div>${popItem('open','Open project directory…','folder')}${popItem('path','Open project by path…','folder')}`;
 }
 
 function diffFileMenu() {
@@ -4567,7 +4721,7 @@ function selectFile(side,path,scroll=false) {
     saveProjects();renderInspector();
   }
   if(state.tab==='changes'&&entry&&changesLayout().groupFiles) {
-    const {collapsed}=changesLayout();
+    const collapsed=changeDirectories();
     const directories=collapsed[entry.side];
     const remaining=directories.filter(directory=>!path.startsWith(directory+'/'));
     if(remaining.length!==directories.length) {
@@ -4705,7 +4859,7 @@ function runAction(action,source,clickCount=0,modifiers) {
     if(key==='projects') openMenu(key,source||$('project-add'),projectMenu(),true);
     else if(key==='quick-branches') openMenu(key,source||$('top-actions').querySelector('.branch-quick'),branchMenu());
     else if(key==='brand') openMenu(key,source,`<div class="pop-heading">${esc(p().name)}</div>`+
-      recentProjectsMenu(projectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
+      recentProjectsMenu(recentProjectOptions(),icon('history','sm'),icon('right','xs'))+popItem('open','Open project directory…','folder')+
       popItem('path','Open project by path…','folder')+popItem('pin',state.pin.has(p().id)?'Unpin project':'Pin project','star')+
       popSeparator+popItem('settings','Settings…','settings'));
     else if(key==='filter'&&value==='path'&&p().native) openPathFilter(source);
@@ -4727,6 +4881,11 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'tab':switchView(value);return;
     case 'project':switchProject(value);$('project-'+value)?.focus({preventScroll:true});return;
     case 'open-in-explorer':void openProjectInExplorer(value);return;
+    case 'tree-copy':void copyText(currentWorktree().path,'Worktree path');return;
+    case 'tree-refresh':
+      if(p().native&&currentWorktree().current) void refreshNative(p());
+      else refreshWorktreeList();
+      return;
     case 'worktree-folder':
       if(p().native) void native.openInExplorer(p().id,value).catch(error=>toast(String(error)));
       return;
@@ -4891,8 +5050,11 @@ function runAction(action,source,clickCount=0,modifiers) {
       const button=inspector.querySelector(`[data-action="${CSS.escape(action)}"]`);
       (button?.disabled?inspector.querySelector('.directory-buttons button:not(:disabled)'):button)?.focus({preventScroll:true});return;
     }
+    case 'change-scope':applyChangeFilter(state.changeFilter.query,value);return;
+    case 'clear-change-search':applyChangeFilter('',state.changeFilter.scope);$('change-search').focus();return;
+    case 'clear-change-filters':applyChangeFilter();$('change-search').focus();return;
     case 'change-directories': {
-      const {collapsed}=changesLayout(), entries=changeEntries();
+      const collapsed=changeDirectories(), entries=diffEntries();
       for(const side of ['index','working']) {
         collapsed[side]=setClosedDirectories(collapsed[side],
           fileDirectoryPaths(entries.filter(entry=>entry.side===side)),value==='expand');
@@ -4919,13 +5081,20 @@ function runAction(action,source,clickCount=0,modifiers) {
     }
     case 'change-directory': {
       const split=value.indexOf(':'), side=value.slice(0,split), path=value.slice(split+1);
-      const directories=changesLayout().collapsed[side];
+      const directories=changeDirectories()[side];
       const index=directories.indexOf(path);
       if(index<0) directories.push(path);
       else directories.splice(index,1);
       saveProjects();
       updateChangeFileLists({sides:[side]});
-      $('left-panel').querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});
+      const keyPath=CSS.escape(action);
+      $('left-panel').querySelector(`[data-action="${keyPath}"],[data-action^="${keyPath}/"]`)?.focus({preventScroll:true});
+      return;
+    }
+    case 'annotate': {
+      const target=annotationTarget(selectedEntry());
+      if(target) annotateFile(target,{project:p(),current:p,modal,owner:source?.ownerDocument??document,
+        icon,esc,highlight,loadPage:loadNativePage,selectCommit});
       return;
     }
     case 'compare-file-local':case 'file-history':case 'revert-file':case 'create-file-patch': {
@@ -5000,7 +5169,9 @@ function runAction(action,source,clickCount=0,modifiers) {
     case 'revert':applyCommits(key,[commit()]);return;
     case 'rebase-interactive':openInteractiveRebase(commit().hash);return;
     case 'stage-file':case 'unstage-file':stage(key==='stage-file','file');return;
-    case 'stage-all':case 'unstage-all':stage(key==='stage-all','all');return;
+    case 'stage-all':case 'unstage-all':
+      if(!state.changeFilter.active) stage(key==='stage-all','all');
+      return;
     case 'stage-hunk':stage(selectedEntry()?.side==='working','hunk',Number(value));return;
     case 'discard': {
       const entry=selectedEntry();
@@ -5301,8 +5472,12 @@ document.addEventListener('input',event=>{
     const project=state.project;
     clearTimeout(searchTimers.get(project));
     searchTimers.set(project,setTimeout(()=>rememberSearch(value,project),300));
-  } else if(id==='branch-search') {state.refQuery=value;renderTree();}
-  else if(id==='project-search') $('project-options').innerHTML=projectOptions(value);
+  } else if(id==='change-search') applyChangeFilter(value,state.changeFilter.scope);
+  else if(id==='branch-search') {state.refQuery=value;renderTree();}
+  else if(id==='project-search') {
+    $('project-options').innerHTML=projectOverview(projects,state,icon,esc,value);
+    if(activeMenu) positionMenu(activeMenu.anchor);
+  }
   else if(id==='commit-message') state.message=value;
 });
 
@@ -5347,6 +5522,20 @@ function workspaceKeydown(event) {
   const {key,target}=event;
   const control=event.ctrlKey&&!event.altKey&&!event.metaKey, lower=key.toLowerCase();
   if($('dialog').open||event.isComposing) return;
+  if(target.id==='change-search'&&!activeMenu) {
+    if(key==='Escape'&&(state.changeFilter.active||target.value)) {
+      event.preventDefault();applyChangeFilter();return;
+    }
+    if(key==='Enter'||key==='ArrowDown') {
+      event.preventDefault();
+      const entry=selectedEntry();
+      if(entry) {
+        selectFile(entry.side,entry.item[1],true);
+        $('left-panel').querySelector('.file-row.selected')?.focus({preventScroll:true});
+      }
+      return;
+    }
+  }
   if(control&&lower==='g') {event.preventDefault();runAction('jump-revision');return;}
   if(control&&(event.code==='Backquote'||key==='~'||key==='`')) {event.preventDefault();closeMenu();toggleConsole();return;}
   if(key==='Escape') {
@@ -5378,6 +5567,9 @@ function workspaceKeydown(event) {
       const parent=target.closest('.menu-subtree')?.previousElementSibling;
       if(target.matches('.menu-directory[aria-expanded=true]')) {event.preventDefault();setMenuDirectory(target,false);}
       else if(parent) {event.preventDefault();parent.focus();}
+    }
+    if(key==='Enter'&&target.id==='project-search'&&!event.isComposing) {
+      event.preventDefault();$('project-options').querySelector('button')?.click();return;
     }
     if(key==='ArrowDown'&&target.id==='project-search') {event.preventDefault();$('popover').querySelector('button')?.focus();}
     return;
@@ -5613,6 +5805,7 @@ function showNativeSnapshot(project,snapshot,page,logCurrent=false) {
   model.snapshot=snapshot;
   model.loadError='';
   rebuildNative(project);
+  if(rememberOverview(project)) saveProjects();
   if(state.project===project.id) {
     rememberLogScroll();
     renderChrome();
@@ -5794,7 +5987,7 @@ async function performNative(action, message='', onSuccess) {
   const branch = branchTask(action);
   const label = branch?.label || syncLabels[action.kind];
   const detail = branch?.detail || [action.remote, action.target || action.branch].filter(Boolean).join('/') || project.path;
-  const task = label && notifications.start(label, project.name, detail);
+  const task = label && notifications.start(label, project.name, detail, {origin:project.id, sessionId:session?.id});
   const addResult=(command,result='',exit=0)=>{
     const item={command,result,exit};
     if(session) {
@@ -5815,12 +6008,21 @@ async function performNative(action, message='', onSuccess) {
       else {
         item??=addResult('Git');
         if(event.stream==='exit') {item.exit=event.exit;commandFinished=true;}
-        else if(item.result.length<384000) item.result+=event.text;
+        else {
+          if(event.stream==='stderr'&&task) task.progress(event.text);
+          const text=task&&event.stream==='stderr'?event.text.replace(/^[^\n\r]*%\s*\(\d+\/\d+\)[^\n\r]*\r(?!\n)/gm,''):event.text;
+          if(!text) return;
+          if(item.result.length<384000) item.result+=text;
+        }
       }
       update();
     });
     succeeded=code===0;
-    if (!succeeded) task?.fail(item?.result.trim().split('\n')[0] || 'Git exited with code ' + code + '. See Console for details.');
+    if (!succeeded) {
+      const lines=item?.result.trim().split(/[\r\n]+/)||[];
+      task?.fail(lines.find(line=>/^(error:|fatal:|\s*!\s*\[rejected\])/i.test(line))||
+        lines.at(-1)||'Git exited with code '+code+'. See Console for details.');
+    }
     if(succeeded) {
       onSuccess?.(project);
       if(message&&p()===project) toast(message);

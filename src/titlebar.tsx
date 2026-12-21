@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { native } from './native';
+import brand from './gitroom.png?inline';
 import { flushDesktopSession } from './desktop-session';
 
 function WindowControls() {
@@ -49,7 +50,7 @@ export function Titlebar({ projects }: { projects: boolean }) {
     {projects ? <>
       <button type="button" className="brand" data-action="brand" aria-label="Gitroom · Current project options"
         aria-haspopup="menu" aria-expanded="false" aria-controls="popover">
-        <span className="brand-mark" id="brand-icon" /><span className="brand-name">Gitroom</span>
+        <img className="brand-mark" id="brand-icon" src={brand} alt="" /><span className="brand-name">Gitroom</span>
         <span id="brand-menu-indicator" aria-hidden="true" />
       </button>
       <div className="project-strip" id="project-strip" aria-label="Project switching">
@@ -58,7 +59,7 @@ export function Titlebar({ projects }: { projects: boolean }) {
           aria-expanded="false" aria-label="Open another project" title="Open another project" />
       </div>
       <div className="top-actions" id="top-actions" aria-label="Repository actions" />
-    </> : <span className="launcher-window-title">Gitroom</span>}
+    </> : <span className="launcher-window-title"><img className="brand-mark" src={brand} alt="" />Gitroom</span>}
     {native.active && !native.embedded && <WindowControls />}
   </header>;
 }

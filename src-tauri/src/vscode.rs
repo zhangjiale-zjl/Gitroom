@@ -57,6 +57,11 @@ enum Command {
         path: String,
         revisions: Vec<String>,
     },
+    AnnotateFile {
+        id: String,
+        revision: String,
+        path: String,
+    },
     RevisionFiles {
         id: String,
         revision: String,
@@ -162,6 +167,11 @@ impl Engine {
                 seq,
                 "result",
                 repos.get(&id)?.path_history(&path, &revisions)?,
+            ),
+            AnnotateFile { id, revision, path } => send(
+                seq,
+                "result",
+                crate::annotate::read(&repos.get(&id)?.workdir, &revision, &path)?,
             ),
             RevisionFiles {
                 id,
