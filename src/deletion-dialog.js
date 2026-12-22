@@ -77,26 +77,55 @@ export function deletionDialogs({ $, icon, esc, operationDialog }) {
     update();
   }
 
-  function checkout({branch,reason}, folder, open, confirm) {
-    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || 'Worktree')}</div>`;
+  function checkout({branch,reason,current,incoming}, folder, open, confirm) {
+    const move = incoming?.changes || 0;
+    const ask = !reason && current?.changes > 0;
+    const badge = move ? move + (move === 1 ? ' change' : ' changes') : 'Worktree';
+    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || badge)}</div>`;
+    const choices = ask ? `<div class="checkout-choice" role="radiogroup" aria-label="Current changes">
+      <span>Current changes ${tag(current.changes)}</span>
+      <label><input type="radio" name="currentChoice" value="stash">Stash</label>
+      <label><input type="radio" name="currentChoice" value="discard">Discard</label>
+    </div>
+    <label class="checkout-risk" hidden><input type="checkbox" name="confirmDiscard" disabled>
+      Discard current edits and untracked files</label>` : '';
+    const ignored = !reason && incoming?.ignored ? `<label class="checkout-risk">
+      <input type="checkbox" name="removeIgnored">Delete ignored items in this worktree (${esc(incoming.ignored)})</label>` : '';
     const option = `<label class="deletion-option">
       <input type="checkbox" name="removeWorktree" ${reason?'disabled':''}>
-      <span>Remove worktree <code>${esc(folder)}</code> and its files</span></label>`;
-    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option, 'Remove and switch');
+      <span>${move?'Move changes here and remove':'Remove worktree'} <code>${esc(folder)}</code>${move?'':' and its files'}</span></label>`;
+    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option + ignored + choices, 'Remove and switch');
     const form = $('operation-form'), submit = submitButton();
-    const toggle = form.elements.removeWorktree;
+    const {removeWorktree, currentChoice, confirmDiscard, removeIgnored} = form.elements;
     const other = form.ownerDocument.createElement('button');
     other.className = 'btn open-checkout';
     other.type = 'button';
     other.textContent = 'Open worktree';
     other.onclick = open;
     submit.parentElement.prepend(other);
-    submit.disabled = true;
-    toggle.onchange = () => { submit.disabled = !toggle.checked || toggle.disabled; };
+    function update() {
+      const choice = currentChoice?.value;
+      const discard = choice === 'discard';
+      if (confirmDiscard) {
+        confirmDiscard.disabled = !discard;
+        confirmDiscard.parentElement.hidden = !discard;
+        if (!discard || !removeWorktree.checked) confirmDiscard.checked = false;
+      }
+      submit.textContent = discard ? 'Discard and switch' : move ? 'Move and switch' : 'Remove and switch';
+      submit.disabled = Boolean(reason || !removeWorktree.checked || (ask && !choice) ||
+        (discard && !confirmDiscard.checked) || (removeIgnored && !removeIgnored.checked));
+    }
+    form.onchange = update;
+    update();
     form.onsubmit = event => {
       event.preventDefault();
       event.stopPropagation();
-      if (toggle.checked && !toggle.disabled && !reason) confirm();
+      update();
+      if (!submit.disabled) confirm({
+        currentChoice:currentChoice?.value || null,
+        confirmDiscard:Boolean(confirmDiscard?.checked),
+        removeIgnored:Boolean(removeIgnored?.checked),
+      });
     };
   }
 

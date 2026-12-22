@@ -1,3 +1,5 @@
+mod checkout;
+
 use crate::repository::{redact, Reader, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -43,13 +45,7 @@ pub enum Action {
     Checkout {
         branch: String,
     },
-    CheckoutWithWorktree {
-        branch: String,
-        path: String,
-        tip: String,
-        source: String,
-        source_branch: Option<String>,
-    },
+    CheckoutWithWorktree(checkout::Transfer),
     CheckoutRevision {
         oid: String,
     },
@@ -384,7 +380,7 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
         } => branch_deletion(reader, &branch, remote.as_deref(), force_tip.as_deref())?,
         Action::BranchBatch { .. }
         | Action::DeleteBranchWithWorktree { .. }
-        | Action::CheckoutWithWorktree { .. } => {
+        | Action::CheckoutWithWorktree(_) => {
             return Err("Expected a single Git command.".into());
         }
         Action::Fetch { remote, prune } => {
@@ -707,43 +703,7 @@ fn worktree_clean(path: &Path) -> Result<bool> {
     Ok(status.status.success() && status.stdout.is_empty())
 }
 
-pub(crate) fn checkout_target(
-    reader: &Reader,
-    root: &Path,
-    branch: &str,
-) -> Result<serde_json::Value> {
-    let full_ref = format!("refs/heads/{}", reference(branch)?);
-    let trees = reader.worktrees()?;
-    let mut matches = trees
-        .iter()
-        .filter(|t| t.branch == branch && Path::new(&t.path) != root);
-    let Some(tree) = matches.next() else {
-        return Ok(serde_json::Value::Null);
-    };
-    let head = reader.git.head().map_err(|e| e.to_string())?;
-    let tip = reader
-        .git
-        .refname_to_id(&full_ref)
-        .map_err(|e| e.to_string())?;
-    let reason = if matches.next().is_some() || head.name() == Some(full_ref.as_str()) {
-        "Multiple worktrees"
-    } else if tree.main {
-        "Main worktree"
-    } else if tree.locked {
-        "Locked"
-    } else if tree.missing {
-        "Missing"
-    } else if !worktree_clean(Path::new(&tree.path))? {
-        "Local changes"
-    } else {
-        ""
-    };
-    Ok(serde_json::json!({
-        "branch": branch, "path": tree.path, "tip": tip.to_string(), "reason": reason,
-        "source": head.target().map(|id| id.to_string()),
-        "sourceBranch": head.name().and_then(|name| name.strip_prefix("refs/heads/"))
-    }))
-}
+pub(crate) use checkout::checkout_target;
 
 fn validate_linked_worktree(
     reader: &Reader,
@@ -1063,50 +1023,8 @@ pub fn run(
         });
         return Ok(i32::from(failed > 0));
     }
-    if let Action::CheckoutWithWorktree {
-        branch,
-        path: directory,
-        tip,
-        source,
-        source_branch,
-    } = &action
-    {
-        let branch = reference(branch)?;
-        let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
-        let from = git2::Oid::from_str(oid(source)?).map_err(|e| e.to_string())?;
-        let check_source = || -> Result<()> {
-            let head = reader.git.head().map_err(|e| e.to_string())?;
-            let current = head
-                .name()
-                .and_then(|name| name.strip_prefix("refs/heads/"));
-            if head.target() != Some(from)
-                || current != source_branch.as_deref()
-                || reader.git.state() != git2::RepositoryState::Clean
-                || reader.git.path().join("index.lock").exists()
-                || reader.git.path().join("HEAD.lock").exists()
-            {
-                return Err("The current checkout changed or is busy. Retry the switch.".into());
-            }
-            Ok(())
-        };
-        check_source()?;
-        // Ask Git to check a two-tree checkout without writing the index or working files.
-        let preview = Invocation::new(["read-tree", "--dry-run", "-m", "-u", source, tip]);
-        let code = execute(path, preview, emit)?;
-        if code != 0 {
-            return Ok(code);
-        }
-        check_source()?;
-        let code = remove_branch_worktree(reader, path, branch, directory, expected, emit)?;
-        if code != 0 {
-            return Ok(code);
-        }
-        let switch = Invocation::new(["switch", "--no-guess", "--no-overwrite-ignore", branch]);
-        let result = check_source().and_then(|()| execute(path, switch, emit));
-        return match result {
-            Ok(0) => Ok(0),
-            _ => Err(format!("Worktree removed. Switch to '{branch}' did not complete cleanly. The branch was kept. See Console.")),
-        };
+    if let Action::CheckoutWithWorktree(transfer) = action {
+        return transfer.run(reader, path, emit);
     }
     if let Action::DeleteBranchWithWorktree {
         branch,

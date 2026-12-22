@@ -833,6 +833,12 @@ label.deletion-row:has(:enabled):hover {background:var(--hover);border-radius:4p
 .dialog:has([data-operation="worktree-checkout"]) {width:min(430px,calc(100vw - 24px))}
 [data-operation="worktree-checkout"] .deletion-option {overflow-wrap:anywhere}
 .dialog-foot .open-checkout {color:var(--accent);margin-right:auto}
+.checkout-choice,.checkout-risk {display:flex;align-items:center;gap:10px;padding:7px 5px;flex-wrap:wrap}
+.checkout-choice {margin-top:6px;border-top:1px solid var(--line);padding-top:11px}
+.checkout-choice span:first-child {margin-right:auto}
+.checkout-choice label {display:flex;align-items:center;gap:5px}
+.checkout-choice input,.checkout-risk input {margin:0;flex:none}
+.checkout-risk,.checkout-choice label:has([value=discard]:checked) {color:var(--red)}
 @container (max-width:380px) {
   .tree-meter {display:none}
   .tree-path {align-items:flex-start;gap:4px}
@@ -1200,26 +1206,55 @@ function deletionDialogs({ $, icon, esc, operationDialog }) {
     update();
   }
 
-  function checkout({branch,reason}, folder, open, confirm) {
-    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || 'Worktree')}</div>`;
+  function checkout({branch,reason,current,incoming}, folder, open, confirm) {
+    const move = incoming?.changes || 0;
+    const ask = !reason && current?.changes > 0;
+    const badge = move ? move + (move === 1 ? ' change' : ' changes') : 'Worktree';
+    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || badge)}</div>`;
+    const choices = ask ? `<div class="checkout-choice" role="radiogroup" aria-label="Current changes">
+      <span>Current changes ${tag(current.changes)}</span>
+      <label><input type="radio" name="currentChoice" value="stash">Stash</label>
+      <label><input type="radio" name="currentChoice" value="discard">Discard</label>
+    </div>
+    <label class="checkout-risk" hidden><input type="checkbox" name="confirmDiscard" disabled>
+      Discard current edits and untracked files</label>` : '';
+    const ignored = !reason && incoming?.ignored ? `<label class="checkout-risk">
+      <input type="checkbox" name="removeIgnored">Delete ignored items in this worktree (${esc(incoming.ignored)})</label>` : '';
     const option = `<label class="deletion-option">
       <input type="checkbox" name="removeWorktree" ${reason?'disabled':''}>
-      <span>Remove worktree <code>${esc(folder)}</code> and its files</span></label>`;
-    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option, 'Remove and switch');
+      <span>${move?'Move changes here and remove':'Remove worktree'} <code>${esc(folder)}</code>${move?'':' and its files'}</span></label>`;
+    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option + ignored + choices, 'Remove and switch');
     const form = $('operation-form'), submit = submitButton();
-    const toggle = form.elements.removeWorktree;
+    const {removeWorktree, currentChoice, confirmDiscard, removeIgnored} = form.elements;
     const other = form.ownerDocument.createElement('button');
     other.className = 'btn open-checkout';
     other.type = 'button';
     other.textContent = 'Open worktree';
     other.onclick = open;
     submit.parentElement.prepend(other);
-    submit.disabled = true;
-    toggle.onchange = () => { submit.disabled = !toggle.checked || toggle.disabled; };
+    function update() {
+      const choice = currentChoice?.value;
+      const discard = choice === 'discard';
+      if (confirmDiscard) {
+        confirmDiscard.disabled = !discard;
+        confirmDiscard.parentElement.hidden = !discard;
+        if (!discard || !removeWorktree.checked) confirmDiscard.checked = false;
+      }
+      submit.textContent = discard ? 'Discard and switch' : move ? 'Move and switch' : 'Remove and switch';
+      submit.disabled = Boolean(reason || !removeWorktree.checked || (ask && !choice) ||
+        (discard && !confirmDiscard.checked) || (removeIgnored && !removeIgnored.checked));
+    }
+    form.onchange = update;
+    update();
     form.onsubmit = event => {
       event.preventDefault();
       event.stopPropagation();
-      if (toggle.checked && !toggle.disabled && !reason) confirm();
+      update();
+      if (!submit.disabled) confirm({
+        currentChoice:currentChoice?.value || null,
+        confirmDiscard:Boolean(confirmDiscard?.checked),
+        removeIgnored:Boolean(removeIgnored?.checked),
+      });
     };
   }
 
@@ -2240,7 +2275,7 @@ function sampleRepository(project) {
     })),
     stash:Array.from({length:project.stashes},(_,i)=>snapshot(i?'Temporary diagnostics':'Stream decoder follow-up',i,1)),
     shelf:project.id==='relay'?[snapshot('Decoder benchmark notes',2,2),snapshot('Transport docs',4,1)]:[],
-    worktrees:project.id==='relay'?[{path:'D:\\workspaces\\relay-benchmark',branch:'bench/decoder',locked:false}]:[]
+    worktrees:project.id==='relay'?[{path:'D:\\workspaces\\relay-benchmark',branch:'bench/decoder',locked:false,changes:snapshot('Decoder changes',0,1).files}]:[]
   });
 }
 
@@ -4172,11 +4207,19 @@ function checkout(ref) {
   const linked=exists&&branchWorktree('local:'+name);
   if(linked) {
     if(linked.blocked) {toast('Multiple worktrees use this branch.');return false;}
-    deletionDialog.checkout({branch:name,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
+    const current={changes:data.changes.length}, incoming={changes:linked.changes?.length||0};
+    deletionDialog.checkout({branch:name,current,incoming,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
       ()=>{closeDialog();addProject(pathName(linked.path),linked.path,name);},
-      ()=>{
+      ({currentChoice,confirmDiscard})=>{
         closeDialog();
         if(data!==repo()||branchWorktree('local:'+name)!==linked||!removableWorktree(linked)) return;
+        if(data.changes.length) {
+          if(currentChoice==='stash') {
+            data.stash.unshift({id:crypto.randomUUID?.()||String(Date.now()),name:'Gitroom before switching to '+name,
+              branch:branchName(),base:headIndex(),date:new Date().toLocaleDateString(),files:copySnapshot(data.changes)});
+          } else if(currentChoice!=='discard'||!confirmDiscard) return;
+        }
+        data.changes=copySnapshot(linked.changes||[]);
         data.worktrees=data.worktrees.filter(item=>item!==linked);
         state.worktree='';
         record('git worktree remove -- '+gitPath(linked.path),'Removed '+linked.path);

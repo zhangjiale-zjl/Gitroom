@@ -105,13 +105,12 @@ impl Fixture {
 }
 
 #[test]
-fn switch_removes_only_the_other_checkout_and_preserves_the_branch_and_local_work() {
+fn switch_removes_only_the_other_checkout_and_preserves_the_branch() {
     let f = Fixture::new();
     f.advance_linked();
     let plan = f.checkout_plan();
     assert_eq!(plan["reason"], "");
     assert_eq!(plan["sourceBranch"], "main");
-    fs::write(f.main.join("draft"), "mine").unwrap();
     assert_eq!(f.switch(&plan).unwrap(), 0);
     assert!(!f.linked.exists());
     assert_eq!(
@@ -124,8 +123,198 @@ fn switch_removes_only_the_other_checkout_and_preserves_the_branch_and_local_wor
         fs::read_to_string(f.main.join("file")).unwrap(),
         "topic changes"
     );
-    assert_eq!(fs::read_to_string(f.main.join("draft")).unwrap(), "mine");
     assert!(f.checkout_plan().is_null());
+}
+
+#[test]
+fn transfer_moves_staged_unstaged_and_untracked_data_and_keeps_source_stash() {
+    let f = Fixture::new();
+    f.advance_linked();
+    fs::write(f.main.join("file"), "old staged").unwrap();
+    git(&f.main, &["add", "file"]);
+    fs::write(f.main.join("file"), "old local").unwrap();
+    fs::write(f.main.join("same.txt"), "old draft").unwrap();
+    fs::write(f.linked.join("file"), "incoming index").unwrap();
+    git(&f.linked, &["add", "file"]);
+    fs::write(f.linked.join("file"), "incoming working").unwrap();
+    fs::write(f.linked.join("same.txt"), "incoming draft").unwrap();
+    let binary = b"\0binary\0draft";
+    fs::write(f.linked.join("新 文件.bin"), binary).unwrap();
+    let mut plan = f.checkout_plan();
+    assert!(f.switch(&plan).is_err());
+    assert!(git(&f.main, &["stash", "list"]).is_empty());
+    f.retained();
+    plan["currentChoice"] = "stash".into();
+    assert_eq!(f.switch(&plan).unwrap(), 0);
+    assert!(!f.linked.exists());
+    assert_eq!(git(&f.main, &["show", ":file"]), "incoming index");
+    assert_eq!(
+        fs::read_to_string(f.main.join("file")).unwrap(),
+        "incoming working"
+    );
+    assert_eq!(
+        fs::read_to_string(f.main.join("same.txt")).unwrap(),
+        "incoming draft"
+    );
+    assert_eq!(fs::read(f.main.join("新 文件.bin")).unwrap(), binary);
+    assert_eq!(git(&f.main, &["stash", "list"]).lines().count(), 1);
+    assert_eq!(git(&f.main, &["show", "stash^2:file"]), "old staged");
+    assert_eq!(git(&f.main, &["show", "stash:file"]), "old local");
+    assert_eq!(git(&f.main, &["show", "stash^3:same.txt"]), "old draft");
+    git(&f.main, &["stash", "push", "-u", "-m", "test incoming"]);
+    git(&f.main, &["switch", "main"]);
+    git(&f.main, &["stash", "apply", "--index", "stash@{1}"]);
+    assert_eq!(git(&f.main, &["show", ":file"]), "old staged");
+    assert_eq!(
+        fs::read_to_string(f.main.join("same.txt")).unwrap(),
+        "old draft"
+    );
+}
+
+#[test]
+fn discard_requires_separate_confirmation_and_preserves_existing_stashes_and_nested_repositories() {
+    let f = Fixture::new();
+    fs::write(f.main.join("file"), "existing stash").unwrap();
+    git(&f.main, &["stash", "push", "-m", "mine"]);
+    let saved = git(&f.main, &["rev-parse", "refs/stash"]);
+    let inner = f.main.join("deps/nested");
+    fs::create_dir_all(&inner).unwrap();
+    initialize(&inner);
+    git(&inner, &["commit", "--allow-empty", "-m", "nested"]);
+    fs::write(inner.join("local"), "protected").unwrap();
+    fs::write(f.main.join("file"), "obsolete").unwrap();
+    fs::write(f.main.join("scratch"), "old untracked").unwrap();
+    fs::write(f.linked.join("draft"), "new untracked").unwrap();
+    let mut plan = f.checkout_plan();
+    assert_eq!(plan["current"]["nested"], 1);
+    plan["currentChoice"] = "discard".into();
+    assert!(f.switch(&plan).is_err());
+    assert_eq!(fs::read_to_string(f.main.join("file")).unwrap(), "obsolete");
+    f.retained();
+    plan["confirmDiscard"] = true.into();
+    assert_eq!(f.switch(&plan).unwrap(), 0);
+    assert_eq!(
+        fs::read_to_string(inner.join("local")).unwrap(),
+        "protected"
+    );
+    assert_eq!(fs::read_to_string(f.main.join("file")).unwrap(), "base");
+    assert!(!f.main.join("scratch").exists());
+    assert_eq!(
+        fs::read_to_string(f.main.join("draft")).unwrap(),
+        "new untracked"
+    );
+    assert_eq!(git(&f.main, &["rev-parse", "refs/stash"]), saved);
+    assert_eq!(git(&f.main, &["stash", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn apply_conflict_preserves_both_stashes_even_after_confirming_discard() {
+    let f = Fixture::new();
+    fs::write(f.main.join("draft.txt"), "original draft").unwrap();
+    fs::write(f.linked.join("draft.txt"), "incoming draft").unwrap();
+    let mut plan = f.checkout_plan();
+    plan["currentChoice"] = "discard".into();
+    plan["confirmDiscard"] = true.into();
+    plan["kind"] = "checkoutWithWorktree".into();
+    let ws = Workspaces::default()
+        .open(f.main.to_str().unwrap())
+        .unwrap();
+    let error = ws
+        .execute(serde_json::from_value(plan).unwrap(), &|event| {
+            if event.stream == "command" && event.text.starts_with("git stash apply") {
+                fs::write(f.main.join("draft.txt"), "concurrent edit").unwrap();
+            }
+        })
+        .unwrap_err();
+    assert!(error.contains("Stashes"), "{error}");
+    assert_eq!(
+        fs::read_to_string(f.main.join("draft.txt")).unwrap(),
+        "concurrent edit"
+    );
+    assert_eq!(
+        git(&f.main, &["show", "stash@{0}^3:draft.txt"]),
+        "incoming draft"
+    );
+    assert_eq!(
+        git(&f.main, &["show", "stash@{1}^3:draft.txt"]),
+        "original draft"
+    );
+}
+
+#[test]
+fn an_untracked_file_edited_after_apply_keeps_the_recovery_copy() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    fs::write(f.linked.join("draft.txt"), "incoming").unwrap();
+    let mut plan = f.checkout_plan();
+    plan["kind"] = "checkoutWithWorktree".into();
+    let ws = Workspaces::default()
+        .open(f.main.to_str().unwrap())
+        .unwrap();
+    let applying = AtomicBool::new(false);
+    let failure = ws
+        .execute(serde_json::from_value(plan).unwrap(), &|event| {
+            if event.stream == "command" {
+                applying.store(event.text.starts_with("git stash apply"), Ordering::SeqCst);
+            }
+            if event.exit == Some(0) && applying.swap(false, Ordering::SeqCst) {
+                fs::write(f.main.join("draft.txt"), "new edit").unwrap();
+            }
+        })
+        .unwrap_err();
+    assert!(failure.contains("Stashes"), "{failure}");
+    assert_eq!(
+        fs::read_to_string(f.main.join("draft.txt")).unwrap(),
+        "new edit"
+    );
+    assert_eq!(git(&f.main, &["show", "stash^3:draft.txt"]), "incoming");
+}
+
+#[test]
+fn a_nested_repository_blocks_removal_and_ignored_files_need_separate_consent() {
+    let f = Fixture::new();
+    let inner = f.linked.join("subrepo");
+    fs::create_dir_all(&inner).unwrap();
+    initialize(&inner);
+    git(&inner, &["commit", "--allow-empty", "-m", "nested"]);
+    assert_eq!(f.checkout_plan()["reason"], "Nested repository");
+    assert!(f.switch(&f.checkout_plan()).is_err());
+    f.retained();
+    let g = Fixture::new();
+    fs::write(g.main.join(".git/info/exclude"), "*.ignored\n").unwrap();
+    fs::write(g.linked.join("build.ignored"), "generated").unwrap();
+    let mut plan = g.checkout_plan();
+    assert_eq!(plan["incoming"]["ignored"], 1);
+    assert!(g.switch(&plan).is_err());
+    g.retained();
+    plan["removeIgnored"] = true.into();
+    assert_eq!(g.switch(&plan).unwrap(), 0);
+    assert!(!g.linked.exists());
+}
+
+#[test]
+fn changed_files_or_unapproved_ignored_files_stop_before_saving_any_edits() {
+    let f = Fixture::new();
+    fs::write(f.linked.join(".gitignore"), "*.ignored\n").unwrap();
+    fs::write(f.linked.join("private.ignored"), "secret").unwrap();
+    fs::write(f.main.join("draft"), "old").unwrap();
+    let mut plan = f.checkout_plan();
+    plan["currentChoice"] = "discard".into();
+    plan["confirmDiscard"] = true.into();
+    assert!(f.switch(&plan).is_err());
+    plan["removeIgnored"] = true.into();
+    fs::write(f.main.join("draft"), "new local data").unwrap();
+    assert!(f.switch(&plan).is_err());
+    assert_eq!(
+        fs::read_to_string(f.main.join("draft")).unwrap(),
+        "new local data"
+    );
+    assert_eq!(
+        fs::read_to_string(f.linked.join("private.ignored")).unwrap(),
+        "secret"
+    );
+    assert!(git(&f.main, &["stash", "list"]).is_empty());
+    f.retained();
 }
 
 #[test]
@@ -185,7 +374,7 @@ fn switch_rejects_locked_dirty_moved_or_reassigned_targets_and_stale_source() {
     git(&f.main, &["worktree", "unlock", path]);
     let marker = f.linked.join("untracked");
     fs::write(&marker, "keep").unwrap();
-    assert_eq!(f.checkout_plan()["reason"], "Local changes");
+    assert_eq!(f.checkout_plan()["incoming"]["changes"], 1);
     assert!(!matches!(f.switch(&plan), Ok(0)));
     assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
     fs::remove_file(marker).unwrap();

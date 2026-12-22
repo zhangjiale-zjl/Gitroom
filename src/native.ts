@@ -38,13 +38,16 @@ export type WindowDialogRequest = {
   id: number; purpose: 'close' | 'settings'; preferences: ClosePreferences; error: string | null;
 };
 
+type CheckoutReview = { changes: number; nested: number; ignored: number; layout: string; stamp: string; ignoredStamp: string };
 export type Action =
   | { kind: 'stage' | 'unstage'; path?: string }
   | { kind: 'hunk'; path: string; side: 'index' | 'working'; token: string; version: number }
   | { kind: 'discard'; path: string; untracked: boolean }
   | { kind: 'commit'; message: string }
   | { kind: 'checkout'; branch: string }
-  | { kind: 'checkoutWithWorktree'; branch: string; path: string; tip: string; source: string; sourceBranch: string | null }
+  | { kind: 'checkoutWithWorktree'; branch: string; path: string; tip: string; source: string; sourceBranch: string | null;
+      current: CheckoutReview; incoming: CheckoutReview; currentChoice: 'stash' | 'discard' | null;
+      confirmDiscard: boolean; removeIgnored: boolean }
   | { kind: 'checkoutRevision' | 'revert' | 'merge' | 'rebase'; oid: string }
   | { kind: 'trackBranch'; branch: string; remote: string }
   | { kind: 'newBranch'; branch: string; start?: string }

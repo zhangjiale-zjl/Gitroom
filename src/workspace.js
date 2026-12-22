@@ -2593,11 +2593,19 @@ function checkout(ref) {
   const linked=exists&&branchWorktree('local:'+name);
   if(linked) {
     if(linked.blocked) {toast('Multiple worktrees use this branch.');return false;}
-    deletionDialog.checkout({branch:name,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
+    const current={changes:data.changes.length}, incoming={changes:linked.changes?.length||0};
+    deletionDialog.checkout({branch:name,current,incoming,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
       ()=>{closeDialog();addProject(pathName(linked.path),linked.path,name);},
-      ()=>{
+      ({currentChoice,confirmDiscard})=>{
         closeDialog();
         if(data!==repo()||branchWorktree('local:'+name)!==linked||!removableWorktree(linked)) return;
+        if(data.changes.length) {
+          if(currentChoice==='stash') {
+            data.stash.unshift({id:crypto.randomUUID?.()||String(Date.now()),name:'Gitroom before switching to '+name,
+              branch:branchName(),base:headIndex(),date:new Date().toLocaleDateString(),files:copySnapshot(data.changes)});
+          } else if(currentChoice!=='discard'||!confirmDiscard) return;
+        }
+        data.changes=copySnapshot(linked.changes||[]);
         data.worktrees=data.worktrees.filter(item=>item!==linked);
         state.worktree='';
         record('git worktree remove -- '+gitPath(linked.path),'Removed '+linked.path);
@@ -6147,14 +6155,16 @@ async function nativeCheckout(ref) {
   deletionDialog.checkout(plan,pathName(plan.path),async()=>{
     closeDialog();
     const opened=await openNative(plan.path);
-    if(opened&&p()===opened&&plan.reason==='Local changes') switchView('changes');
-  },()=>{
+    if(opened&&p()===opened&&plan.incoming.changes) switchView('changes');
+  },choices=>{
     closeDialog();
     if(p()!==project||pendingCheckout!==request||removingWorktrees.has(plan.path)) return;
-    const {path,tip,source,sourceBranch}=plan;
+    const {path,tip,source,sourceBranch,current,incoming}=plan;
+    const message='Switched to '+branch+(incoming.changes?' · Worktree changes applied':'')+
+      (choices.currentChoice==='stash'?' · Previous changes in Stashes':'');
     removingWorktrees.add(path);
     refreshWorktreeList();
-    void performNative({kind:'checkoutWithWorktree',branch,path,tip,source,sourceBranch},'Switched to '+branch).then(success=>{
+    void performNative({kind:'checkoutWithWorktree',branch,path,tip,source,sourceBranch,current,incoming,...choices},message).then(success=>{
       removingWorktrees.delete(path);
       if(success||!project.repo.worktrees.some(tree=>tree.path===path)) forgetRemovedWorktree(path);
       refreshWorktreeList();

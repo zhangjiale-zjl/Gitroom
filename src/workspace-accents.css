@@ -168,6 +168,12 @@ label.deletion-row:has(:enabled):hover {background:var(--hover);border-radius:4p
 .dialog:has([data-operation="worktree-checkout"]) {width:min(430px,calc(100vw - 24px))}
 [data-operation="worktree-checkout"] .deletion-option {overflow-wrap:anywhere}
 .dialog-foot .open-checkout {color:var(--accent);margin-right:auto}
+.checkout-choice,.checkout-risk {display:flex;align-items:center;gap:10px;padding:7px 5px;flex-wrap:wrap}
+.checkout-choice {margin-top:6px;border-top:1px solid var(--line);padding-top:11px}
+.checkout-choice span:first-child {margin-right:auto}
+.checkout-choice label {display:flex;align-items:center;gap:5px}
+.checkout-choice input,.checkout-risk input {margin:0;flex:none}
+.checkout-risk,.checkout-choice label:has([value=discard]:checked) {color:var(--red)}
 @container (max-width:380px) {
   .tree-meter {display:none}
   .tree-path {align-items:flex-start;gap:4px}
