@@ -830,6 +830,9 @@ label.deletion-row:has(:enabled):hover {background:var(--hover);border-radius:4p
 :is(.deletion-row,.deletion-option,.deletion-force) input {margin:0;flex:none}
 .deletion-option,.deletion-list + .deletion-force {border-top:1px solid var(--line);margin-top:6px;padding-top:9px}
 .deletion-force:has(:checked) {color:var(--red)}
+.dialog:has([data-operation="worktree-checkout"]) {width:min(430px,calc(100vw - 24px))}
+[data-operation="worktree-checkout"] .deletion-option {overflow-wrap:anywhere}
+.dialog-foot .open-checkout {color:var(--accent);margin-right:auto}
 @container (max-width:380px) {
   .tree-meter {display:none}
   .tree-path {align-items:flex-start;gap:4px}
@@ -1197,7 +1200,30 @@ function deletionDialogs({ $, icon, esc, operationDialog }) {
     update();
   }
 
-  return { branches, worktree };
+  function checkout({branch,reason}, folder, open, confirm) {
+    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || 'Worktree')}</div>`;
+    const option = `<label class="deletion-option">
+      <input type="checkbox" name="removeWorktree" ${reason?'disabled':''}>
+      <span>Remove worktree <code>${esc(folder)}</code> and its files</span></label>`;
+    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option, 'Remove and switch');
+    const form = $('operation-form'), submit = submitButton();
+    const toggle = form.elements.removeWorktree;
+    const other = form.ownerDocument.createElement('button');
+    other.className = 'btn open-checkout';
+    other.type = 'button';
+    other.textContent = 'Open worktree';
+    other.onclick = open;
+    submit.parentElement.prepend(other);
+    submit.disabled = true;
+    toggle.onchange = () => { submit.disabled = !toggle.checked || toggle.disabled; };
+    form.onsubmit = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (toggle.checked && !toggle.disabled && !reason) confirm();
+    };
+  }
+
+  return { branches, worktree, checkout };
 }
 // End shared deletion dialogs
 // Shared task notifications
@@ -4143,6 +4169,21 @@ function checkout(ref) {
   const label=filterLabel('branch',ref);
   const name=remote?.name||label;
   const exists=Object.hasOwn(data.heads,name);
+  const linked=exists&&branchWorktree('local:'+name);
+  if(linked) {
+    if(linked.blocked) {toast('Multiple worktrees use this branch.');return false;}
+    deletionDialog.checkout({branch:name,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
+      ()=>{closeDialog();addProject(pathName(linked.path),linked.path,name);},
+      ()=>{
+        closeDialog();
+        if(data!==repo()||branchWorktree('local:'+name)!==linked||!removableWorktree(linked)) return;
+        data.worktrees=data.worktrees.filter(item=>item!==linked);
+        state.worktree='';
+        record('git worktree remove -- '+gitPath(linked.path),'Removed '+linked.path);
+        checkout(ref);
+      });
+    return false;
+  }
   const command='git checkout '+(remote&&!exists?'--track ':'')+gitPath(remote&&!exists?label:name);
   if(refIndex(ref)===undefined) {gitFailure(command,'Unknown branch: '+label);return false;}
   if(!exists&&remote) {

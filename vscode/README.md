@@ -24,6 +24,8 @@ Gitroom 把分支树、提交图、文件差异和工作区操作放在同一个
 
 在分支树中右键选择 **Delete**，勾选带 **Worktree** 标签的分支即可一并移除关联工作树。删除远端分支时，**Local** 同时删除本地分支，**Local + Worktree** 同时删除本地分支和关联工作树目录。**Select all** 选中可用的关联项，强制删除需单独勾选。在 **Worktrees** 中选择 **Remove** 默认保留本地分支，勾选 **Also delete local branch** 可一起删除。移除会删除整个目录（含被 Git 忽略的文件），工作树已锁定或有本地改动时会保留。
 
+通过顶栏或 **Checkout** 切换分支时，若分支已在其他工作树中检出，可选择 **Open worktree** 直接打开该工作树。对于干净且未锁定的关联工作树，勾选移除选项并点击 **Remove and switch** 会删除其目录，在当前项目检出目标分支，保留分支和提交。
+
 操作针对本地真实仓库。删除分支、移除工作树或强制推送前，请核对确认框中的目标。Gitroom 使用当前系统的 Git 配置及已有凭据。
 
 **Console** 保留 Git 命令记录，**Terminal** 在当前仓库打开 VS Code 集成终端。Diff 在编辑器内浮动、放大或停靠。主题默认跟随 VS Code，可在设置中将 `gitroom.theme` 设为 `system`、`light` 或 `dark`。关闭 Gitroom 标签页后，引擎完成已提交的操作并退出。

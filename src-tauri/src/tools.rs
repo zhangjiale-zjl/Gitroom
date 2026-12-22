@@ -62,6 +62,9 @@ pub enum Tool {
         name: String,
         message: String,
     },
+    CheckoutTarget {
+        branch: String,
+    },
     WorktreeDetails {
         path: String,
     },
@@ -610,6 +613,9 @@ pub fn execute(w: &Workspace, tool: Tool) -> Result<Value> {
                 .retain(|p| !changed.contains(p));
             write_metadata(w, &m)?;
             Ok(Value::Null)
+        }
+        Tool::CheckoutTarget { branch } => {
+            crate::commands::checkout_target(&Reader::open(&w.workdir)?, &w.workdir, &branch)
         }
         Tool::WorktreeDetails { path } => {
             let directory = w.folder_to_open(Some(&path))?;

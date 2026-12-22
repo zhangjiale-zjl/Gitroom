@@ -165,6 +165,9 @@ label.deletion-row:has(:enabled):hover {background:var(--hover);border-radius:4p
 :is(.deletion-row,.deletion-option,.deletion-force) input {margin:0;flex:none}
 .deletion-option,.deletion-list + .deletion-force {border-top:1px solid var(--line);margin-top:6px;padding-top:9px}
 .deletion-force:has(:checked) {color:var(--red)}
+.dialog:has([data-operation="worktree-checkout"]) {width:min(430px,calc(100vw - 24px))}
+[data-operation="worktree-checkout"] .deletion-option {overflow-wrap:anywhere}
+.dialog-foot .open-checkout {color:var(--accent);margin-right:auto}
 @container (max-width:380px) {
   .tree-meter {display:none}
   .tree-path {align-items:flex-start;gap:4px}

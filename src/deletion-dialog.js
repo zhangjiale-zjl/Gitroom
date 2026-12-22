@@ -77,5 +77,28 @@ export function deletionDialogs({ $, icon, esc, operationDialog }) {
     update();
   }
 
-  return { branches, worktree };
+  function checkout({branch,reason}, folder, open, confirm) {
+    const row = `<div class="deletion-row">${icon('branch','sm')}${name(branch)}${tag(reason || 'Worktree')}</div>`;
+    const option = `<label class="deletion-option">
+      <input type="checkbox" name="removeWorktree" ${reason?'disabled':''}>
+      <span>Remove worktree <code>${esc(folder)}</code> and its files</span></label>`;
+    operationDialog('worktree-checkout', 'Switch branch', 'branch', row + option, 'Remove and switch');
+    const form = $('operation-form'), submit = submitButton();
+    const toggle = form.elements.removeWorktree;
+    const other = form.ownerDocument.createElement('button');
+    other.className = 'btn open-checkout';
+    other.type = 'button';
+    other.textContent = 'Open worktree';
+    other.onclick = open;
+    submit.parentElement.prepend(other);
+    submit.disabled = true;
+    toggle.onchange = () => { submit.disabled = !toggle.checked || toggle.disabled; };
+    form.onsubmit = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (toggle.checked && !toggle.disabled && !reason) confirm();
+    };
+  }
+
+  return { branches, worktree, checkout };
 }

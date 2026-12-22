@@ -43,6 +43,13 @@ pub enum Action {
     Checkout {
         branch: String,
     },
+    CheckoutWithWorktree {
+        branch: String,
+        path: String,
+        tip: String,
+        source: String,
+        source_branch: Option<String>,
+    },
     CheckoutRevision {
         oid: String,
     },
@@ -375,7 +382,9 @@ fn arguments(action: Action, reader: &Reader, current: u64) -> Result<Vec<Invoca
             force_tip,
             ..
         } => branch_deletion(reader, &branch, remote.as_deref(), force_tip.as_deref())?,
-        Action::BranchBatch { .. } | Action::DeleteBranchWithWorktree { .. } => {
+        Action::BranchBatch { .. }
+        | Action::DeleteBranchWithWorktree { .. }
+        | Action::CheckoutWithWorktree { .. } => {
             return Err("Expected a single Git command.".into());
         }
         Action::Fetch { remote, prune } => {
@@ -605,18 +614,7 @@ fn delete_remote_and_locals(
             // After deletion this upstream no longer protects the commits.
             let head = reader.git.head().map_err(|e| e.to_string())?;
             check_merged_into(&reader.git, local, tip, head)?;
-            let status = git_command(Path::new(directory))
-                .args([
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=normal",
-                    "--ignore-submodules=none",
-                ])
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !status.status.success() || !status.stdout.is_empty() {
+            if !worktree_clean(Path::new(directory))? {
                 return Err(format!(
                     "Cannot confirm a clean worktree for '{local}'. Kept '{remote}/{branch}'."
                 ));
@@ -694,6 +692,59 @@ fn check_merged_into(
     Ok(())
 }
 
+fn worktree_clean(path: &Path) -> Result<bool> {
+    let status = git_command(path)
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(status.status.success() && status.stdout.is_empty())
+}
+
+pub(crate) fn checkout_target(
+    reader: &Reader,
+    root: &Path,
+    branch: &str,
+) -> Result<serde_json::Value> {
+    let full_ref = format!("refs/heads/{}", reference(branch)?);
+    let trees = reader.worktrees()?;
+    let mut matches = trees
+        .iter()
+        .filter(|t| t.branch == branch && Path::new(&t.path) != root);
+    let Some(tree) = matches.next() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let head = reader.git.head().map_err(|e| e.to_string())?;
+    let tip = reader
+        .git
+        .refname_to_id(&full_ref)
+        .map_err(|e| e.to_string())?;
+    let reason = if matches.next().is_some() || head.name() == Some(full_ref.as_str()) {
+        "Multiple worktrees"
+    } else if tree.main {
+        "Main worktree"
+    } else if tree.locked {
+        "Locked"
+    } else if tree.missing {
+        "Missing"
+    } else if !worktree_clean(Path::new(&tree.path))? {
+        "Local changes"
+    } else {
+        ""
+    };
+    Ok(serde_json::json!({
+        "branch": branch, "path": tree.path, "tip": tip.to_string(), "reason": reason,
+        "source": head.target().map(|id| id.to_string()),
+        "sourceBranch": head.name().and_then(|name| name.strip_prefix("refs/heads/"))
+    }))
+}
+
 fn validate_linked_worktree(
     reader: &Reader,
     root: &Path,
@@ -702,7 +753,7 @@ fn validate_linked_worktree(
     expected: git2::Oid,
 ) -> Result<()> {
     let full_ref = format!("refs/heads/{}", reference(branch)?);
-    let changed = "Branch or worktree changed. Reopen the delete dialog.";
+    let changed = "Branch or worktree changed. Review the selection again.";
     let head = reader
         .git
         .find_reference("HEAD")
@@ -729,7 +780,7 @@ fn validate_linked_worktree(
         return Err(changed.into());
     }
     if tree.locked {
-        return Err(format!("Unlock the worktree before deleting '{branch}'."));
+        return Err(format!("Unlock the worktree for '{branch}' before removing it."));
     }
     let canonical = |p: &Path| dunce::canonicalize(p).map_err(|e| e.to_string());
     let linked = git2::Repository::open(path).map_err(|e| e.to_string())?;
@@ -751,19 +802,14 @@ fn validate_linked_worktree(
     Ok(())
 }
 
-fn delete_branch_with_worktree(
+fn remove_branch_worktree(
     reader: &Reader,
     root: &Path,
     branch: &str,
     directory: &str,
-    tip: &str,
-    force: bool,
+    expected: git2::Oid,
     emit: &(dyn Fn(Event) + Sync),
 ) -> Result<i32> {
-    let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
-    if !force {
-        check_merged(&reader.git, branch, expected)?;
-    }
     validate_linked_worktree(reader, root, branch, directory, expected)?;
 
     // Force applies only to the branch. Git must still reject dirty and locked worktrees.
@@ -794,6 +840,26 @@ fn delete_branch_with_worktree(
         return Err(format!(
             "Worktree removed. Branch '{branch}' changed and was kept."
         ));
+    }
+    Ok(0)
+}
+
+fn delete_branch_with_worktree(
+    reader: &Reader,
+    root: &Path,
+    branch: &str,
+    directory: &str,
+    tip: &str,
+    force: bool,
+    emit: &(dyn Fn(Event) + Sync),
+) -> Result<i32> {
+    let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
+    if !force {
+        check_merged(&reader.git, branch, expected)?;
+    }
+    let code = remove_branch_worktree(reader, root, branch, directory, expected, emit)?;
+    if code != 0 {
+        return Ok(code);
     }
     let delete = branch_deletion(reader, branch, None, force.then_some(tip))?;
     let code = execute(root, delete, emit)?;
@@ -996,6 +1062,51 @@ pub fn run(
             exit: Some(i32::from(failed > 0)),
         });
         return Ok(i32::from(failed > 0));
+    }
+    if let Action::CheckoutWithWorktree {
+        branch,
+        path: directory,
+        tip,
+        source,
+        source_branch,
+    } = &action
+    {
+        let branch = reference(branch)?;
+        let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
+        let from = git2::Oid::from_str(oid(source)?).map_err(|e| e.to_string())?;
+        let check_source = || -> Result<()> {
+            let head = reader.git.head().map_err(|e| e.to_string())?;
+            let current = head
+                .name()
+                .and_then(|name| name.strip_prefix("refs/heads/"));
+            if head.target() != Some(from)
+                || current != source_branch.as_deref()
+                || reader.git.state() != git2::RepositoryState::Clean
+                || reader.git.path().join("index.lock").exists()
+                || reader.git.path().join("HEAD.lock").exists()
+            {
+                return Err("The current checkout changed or is busy. Retry the switch.".into());
+            }
+            Ok(())
+        };
+        check_source()?;
+        // Ask Git to check a two-tree checkout without writing the index or working files.
+        let preview = Invocation::new(["read-tree", "--dry-run", "-m", "-u", source, tip]);
+        let code = execute(path, preview, emit)?;
+        if code != 0 {
+            return Ok(code);
+        }
+        check_source()?;
+        let code = remove_branch_worktree(reader, path, branch, directory, expected, emit)?;
+        if code != 0 {
+            return Ok(code);
+        }
+        let switch = Invocation::new(["switch", "--no-guess", "--no-overwrite-ignore", branch]);
+        let result = check_source().and_then(|()| execute(path, switch, emit));
+        return match result {
+            Ok(0) => Ok(0),
+            _ => Err(format!("Worktree removed. Switch to '{branch}' did not complete cleanly. The branch was kept. See Console.")),
+        };
     }
     if let Action::DeleteBranchWithWorktree {
         branch,

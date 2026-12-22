@@ -46,6 +46,30 @@ impl Fixture {
         .unwrap()
     }
 
+    fn checkout_plan(&self) -> serde_json::Value {
+        let ws = Workspaces::default()
+            .open(self.main.to_str().unwrap())
+            .unwrap();
+        ws.tool(crate::tools::Tool::CheckoutTarget {
+            branch: "topic/test".into(),
+        })
+        .unwrap()
+    }
+
+    fn switch(&self, plan: &serde_json::Value) -> crate::repository::Result<i32> {
+        let mut request = plan.clone();
+        request["kind"] = "checkoutWithWorktree".into();
+        let ws = Workspaces::default()
+            .open(self.main.to_str().unwrap())
+            .unwrap();
+        ws.execute(serde_json::from_value(request).unwrap(), &|_| {})
+    }
+
+    fn advance_linked(&self) {
+        fs::write(self.linked.join("file"), "topic changes").unwrap();
+        git(&self.linked, &["commit", "-am", "Move target forward"]);
+    }
+
     fn retained(&self) {
         assert!(self.linked.join("file").is_file());
         git(
@@ -78,6 +102,102 @@ impl Fixture {
         }))
         .unwrap()
     }
+}
+
+#[test]
+fn switch_removes_only_the_other_checkout_and_preserves_the_branch_and_local_work() {
+    let f = Fixture::new();
+    f.advance_linked();
+    let plan = f.checkout_plan();
+    assert_eq!(plan["reason"], "");
+    assert_eq!(plan["sourceBranch"], "main");
+    fs::write(f.main.join("draft"), "mine").unwrap();
+    assert_eq!(f.switch(&plan).unwrap(), 0);
+    assert!(!f.linked.exists());
+    assert_eq!(
+        git(&f.main, &["branch", "--show-current"]).trim(),
+        "topic/test"
+    );
+    assert_eq!(git(&f.main, &["rev-parse", "HEAD"]).trim(), plan["tip"]);
+    assert_eq!(git(&f.main, &["rev-parse", "main"]).trim(), f.tip);
+    assert_eq!(
+        fs::read_to_string(f.main.join("file")).unwrap(),
+        "topic changes"
+    );
+    assert_eq!(fs::read_to_string(f.main.join("draft")).unwrap(), "mine");
+    assert!(f.checkout_plan().is_null());
+}
+
+#[test]
+fn switch_conflicts_do_not_remove_a_worktree_or_overwrite_files() {
+    let f = Fixture::new();
+    f.advance_linked();
+    let plan = f.checkout_plan();
+    fs::write(f.main.join("file"), "mine").unwrap();
+    assert!(!matches!(f.switch(&plan), Ok(0)));
+    f.retained();
+    assert_eq!(fs::read_to_string(f.main.join("file")).unwrap(), "mine");
+    git(&f.main, &["add", "file"]);
+    assert!(!matches!(f.switch(&plan), Ok(0)));
+    f.retained();
+    assert_eq!(git(&f.main, &["show", ":file"]), "mine");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]).trim(), "main");
+}
+
+#[test]
+fn a_switch_cannot_replace_an_untracked_file_or_remove_the_main_worktree() {
+    let f = Fixture::new();
+    fs::write(f.linked.join("new"), "incoming").unwrap();
+    git(&f.linked, &["add", "new"]);
+    git(&f.linked, &["commit", "-m", "Add file"]);
+    let plan = f.checkout_plan();
+    fs::write(f.main.join("new"), "local").unwrap();
+    assert!(!matches!(f.switch(&plan), Ok(0)));
+    f.retained();
+    assert_eq!(fs::read_to_string(f.main.join("new")).unwrap(), "local");
+
+    let ws = Workspaces::default()
+        .open(f.linked.to_str().unwrap())
+        .unwrap();
+    let mut reverse = ws
+        .tool(crate::tools::Tool::CheckoutTarget {
+            branch: "main".into(),
+        })
+        .unwrap();
+    assert_eq!(reverse["reason"], "Main worktree");
+    reverse["kind"] = "checkoutWithWorktree".into();
+    assert!(!matches!(
+        ws.execute(serde_json::from_value(reverse).unwrap(), &|_| {}),
+        Ok(0)
+    ));
+    assert!(f.main.join("file").is_file());
+    f.retained();
+}
+
+#[test]
+fn switch_rejects_locked_dirty_moved_or_reassigned_targets_and_stale_source() {
+    let f = Fixture::new();
+    let mut plan = f.checkout_plan();
+    let path = f.linked.to_str().unwrap();
+    git(&f.main, &["worktree", "lock", path]);
+    assert_eq!(f.checkout_plan()["reason"], "Locked");
+    assert!(f.switch(&plan).is_err());
+    git(&f.main, &["worktree", "unlock", path]);
+    let marker = f.linked.join("untracked");
+    fs::write(&marker, "keep").unwrap();
+    assert_eq!(f.checkout_plan()["reason"], "Local changes");
+    assert!(!matches!(f.switch(&plan), Ok(0)));
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
+    fs::remove_file(marker).unwrap();
+    f.advance_linked();
+    assert!(f.switch(&plan).is_err());
+    plan = f.checkout_plan();
+    git(&f.main, &["switch", "-c", "different-source"]);
+    assert!(f.switch(&plan).is_err());
+    plan = f.checkout_plan();
+    git(&f.linked, &["switch", "-c", "another"]);
+    assert!(f.switch(&plan).is_err());
+    f.retained();
 }
 
 #[test]

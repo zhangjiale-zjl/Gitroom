@@ -190,9 +190,12 @@ impl Workspace {
     }
 
     pub fn tool(&self, request: crate::tools::Tool) -> Result<serde_json::Value> {
-        // folder_to_open checks registration under the shared lock. Scan the
-        // selected worktree with an independent reader after releasing it.
-        if matches!(request, crate::tools::Tool::WorktreeDetails { .. }) {
+        // Inspect other checkouts with an independent reader. The destructive
+        // action rechecks the registration under the shared lock.
+        if matches!(
+            request,
+            crate::tools::Tool::WorktreeDetails { .. } | crate::tools::Tool::CheckoutTarget { .. }
+        ) {
             return crate::tools::execute(self, request);
         }
         let _gate = self.shared.lock().map_err(|e| e.to_string())?;

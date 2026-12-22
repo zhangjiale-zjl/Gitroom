@@ -1159,6 +1159,59 @@ async function run() {
       await click('#branch-group');
 
       const remoteRow = name => action('branch:remote:origin:' + name);
+      // Register this externally after the Log was loaded, then try both checkout entry points.
+      const otherCheckout = path.join(base, 'Alpha & 联调');
+      const originalTip = git(repo,'rev-parse','Alpha').trim();
+      git(repo,'worktree','add',otherCheckout,'Alpha');
+      const dirtyFile = path.join(otherCheckout,'new file.txt');
+      fs.writeFileSync(dirtyFile,'unsaved');
+      const switchForm = '#dialog[open] [data-operation=worktree-checkout]';
+      const confirmSwitch = '#dialog button[type=submit]';
+      const chooseRemoval = switchForm+' [name=removeWorktree]';
+      const quickCheckout = async () => {
+        await click('.branch-quick');
+        await click(menuAction('checkout:Alpha'));
+        await waitText(switchForm,'Alpha');
+      };
+      await quickCheckout();
+      await waitText(switchForm+' .badge','Local changes');
+      assert.ok(await evaluate('document.querySelector("#dialog [name=removeWorktree]").disabled'));
+      await waitText('#dialog .open-checkout','Open worktree');
+      await click('#dialog .open-checkout');
+      await waitText('.project-tab.current', 'Alpha & 联调');
+      await waitText('.changes-workspace','new file.txt');
+      assert.equal(fs.readFileSync(dirtyFile,'utf8'),'unsaved');
+      assert.equal(git(repo,'branch','--show-current').trim(),'main');
+      await click('.project-tab.current [data-action^="close-project:"]');
+      await waitText('.branch-quick','main');
+      await waitText('#tree-items','Alpha');
+      console.log('PASS Open worktree shows the outstanding file in Changes without switching the source branch');
+      fs.unlinkSync(dirtyFile);
+      await quickCheckout();
+      await waitText(switchForm,'Alpha & 联调');
+      assert.ok(await evaluate('document.querySelector("#dialog button[type=submit]").disabled'));
+      await click(chooseRemoval);
+      await click('#dialog [data-action=close-dialog]');
+      assert.ok(fs.existsSync(otherCheckout));
+      assert.equal(git(repo,'branch','--show-current').trim(),'main');
+
+      await click('#tree-items '+action('branch:local:Alpha'),1,0,'right');
+      await click(menuAction('checkout-ref:local:Alpha'));
+      await waitText(switchForm,'Alpha');
+      assert.equal(await evaluate('document.querySelector("#dialog [name=removeWorktree]").checked'),false);
+      await click(chooseRemoval);
+      await click(confirmSwitch);
+      await waitText('.branch-quick','Alpha');
+      assert.equal(git(repo,'branch','--show-current').trim(),'Alpha');
+      assert.equal(git(repo,'rev-parse','HEAD').trim(),originalTip);
+      assert.equal(git(repo,'rev-parse','refs/remotes/origin/Alpha').trim(),originalTip);
+      assert.ok(!fs.existsSync(otherCheckout));
+      assert.ok(!git(repo,'worktree','list','--porcelain').includes('Alpha & 联调'));
+      await click('.branch-quick');
+      await click(menuAction('checkout:main'));
+      await waitText('.branch-quick','main');
+      console.log('PASS checkout detects a new linked tree, blocks dirty removal, supports cancel and transfers a clean branch');
+
       const openDelete = async name => {
         await activate(remoteRow(name));
         await activate('#branch-delete-selected');

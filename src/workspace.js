@@ -2590,6 +2590,21 @@ function checkout(ref) {
   const label=filterLabel('branch',ref);
   const name=remote?.name||label;
   const exists=Object.hasOwn(data.heads,name);
+  const linked=exists&&branchWorktree('local:'+name);
+  if(linked) {
+    if(linked.blocked) {toast('Multiple worktrees use this branch.');return false;}
+    deletionDialog.checkout({branch:name,reason:linked.locked?'Locked':linked.missing?'Missing':''},pathName(linked.path),
+      ()=>{closeDialog();addProject(pathName(linked.path),linked.path,name);},
+      ()=>{
+        closeDialog();
+        if(data!==repo()||branchWorktree('local:'+name)!==linked||!removableWorktree(linked)) return;
+        data.worktrees=data.worktrees.filter(item=>item!==linked);
+        state.worktree='';
+        record('git worktree remove -- '+gitPath(linked.path),'Removed '+linked.path);
+        checkout(ref);
+      });
+    return false;
+  }
   const command='git checkout '+(remote&&!exists?'--track ':'')+gitPath(remote&&!exists?label:name);
   if(refIndex(ref)===undefined) {gitFailure(command,'Unknown branch: '+label);return false;}
   if(!exists&&remote) {
@@ -6030,6 +6045,9 @@ const branchLabels = {
 };
 
 function branchTask(action) {
+  if (action.kind==='checkoutWithWorktree') {
+    return {label:'Remove worktree and switch to '+action.branch, detail:action.path, inspect:true};
+  }
   if (action.kind==='deleteBranchWithWorktree') {
     return {label:'Delete branch and worktree', detail:action.path, inspect:true};
   }
@@ -6109,13 +6127,39 @@ async function performNative(action, message='', onSuccess) {
   return succeeded;
 }
 
-function nativeCheckout(ref) {
-  if(ref.startsWith('local:')) return performNative({kind:'checkout',branch:ref.slice(6)},'Branch checked out');
-  const remote=remoteBranch(ref);
-  if(!remote) {toast('Select a local or remote branch');return;}
-  return Object.hasOwn(repo().heads,remote.name)?
-    performNative({kind:'checkout',branch:remote.name},'Branch checked out'):
-    performNative({kind:'trackBranch',branch:remote.name,remote:remote.source.name},'Tracking branch checked out');
+let pendingCheckout;
+async function nativeCheckout(ref) {
+  const project=p(), model=project.native;
+  const remote=ref.startsWith('remote:')?remoteBranch(ref):null;
+  const branch=ref.startsWith('local:')?ref.slice(6):remote?.name;
+  if(!branch) {toast('Select a local or remote branch');return;}
+  const request=pendingCheckout={project,branch};
+  if(remote&&!model.snapshot.branches.some(item=>item.name===branch)) {
+    return performNative({kind:'trackBranch',branch,remote:remote.source.name},'Tracking branch checked out');
+  }
+  // Registration can change outside Gitroom, even while the branch list stays the same.
+  const plan=await workspaceTool(project.id,{op:'checkoutTarget',branch}).catch(error=>{
+    if(p()===project&&pendingCheckout===request) toast(String(error));
+  });
+  if(p()!==project||pendingCheckout!==request||plan===undefined||$('dialog').open) return;
+  if(!plan) return performNative({kind:'checkout',branch},'Branch checked out');
+  if(removingWorktrees.has(plan.path)) {toast('Worktree removal is already running.');return;}
+  deletionDialog.checkout(plan,pathName(plan.path),async()=>{
+    closeDialog();
+    const opened=await openNative(plan.path);
+    if(opened&&p()===opened&&plan.reason==='Local changes') switchView('changes');
+  },()=>{
+    closeDialog();
+    if(p()!==project||pendingCheckout!==request||removingWorktrees.has(plan.path)) return;
+    const {path,tip,source,sourceBranch}=plan;
+    removingWorktrees.add(path);
+    refreshWorktreeList();
+    void performNative({kind:'checkoutWithWorktree',branch,path,tip,source,sourceBranch},'Switched to '+branch).then(success=>{
+      removingWorktrees.delete(path);
+      if(success||!project.repo.worktrees.some(tree=>tree.path===path)) forgetRemovedWorktree(path);
+      refreshWorktreeList();
+    });
+  });
 }
 
 function nativeSync(kind) {

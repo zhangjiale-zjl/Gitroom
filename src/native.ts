@@ -44,6 +44,7 @@ export type Action =
   | { kind: 'discard'; path: string; untracked: boolean }
   | { kind: 'commit'; message: string }
   | { kind: 'checkout'; branch: string }
+  | { kind: 'checkoutWithWorktree'; branch: string; path: string; tip: string; source: string; sourceBranch: string | null }
   | { kind: 'checkoutRevision' | 'revert' | 'merge' | 'rebase'; oid: string }
   | { kind: 'trackBranch'; branch: string; remote: string }
   | { kind: 'newBranch'; branch: string; start?: string }
