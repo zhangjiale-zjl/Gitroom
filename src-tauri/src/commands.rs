@@ -8,6 +8,13 @@ use std::{
 };
 
 #[derive(Deserialize)]
+pub struct LocalDeletion {
+    pub name: String,
+    pub tip: String,
+    pub worktree: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -56,7 +63,7 @@ pub enum Action {
         remote: Option<String>,
         force_tip: Option<String>,
         #[serde(default)]
-        local_branches: Vec<String>,
+        local_branches: Vec<LocalDeletion>,
     },
     DeleteBranchWithWorktree {
         branch: String,
@@ -135,7 +142,9 @@ pub enum Action {
 impl Action {
     pub fn only_deletes_refs(&self) -> bool {
         match self {
-            Self::DeleteBranch { .. } => true,
+            Self::DeleteBranch { local_branches, .. } => {
+                local_branches.iter().all(|local| local.worktree.is_none())
+            }
             Self::BranchBatch { actions } => {
                 !actions.is_empty() && actions.iter().all(Self::only_deletes_refs)
             }
@@ -578,27 +587,63 @@ fn delete_remote_and_locals(
     path: &Path,
     remote: &str,
     branch: &str,
-    locals: &[String],
+    locals: &[LocalDeletion],
     emit: &(dyn Fn(Event) + Sync),
 ) -> Result<i32> {
     let push = branch_deletion(reader, branch, Some(remote), None)?;
     let mut selected = std::collections::BTreeMap::new();
-    for local in locals {
-        selected.insert(
-            local.as_str(),
-            corresponding_local_tip(reader, remote, branch, local)?,
-        );
+    for choice in locals {
+        let local = choice.name.as_str();
+        let tip = corresponding_local_tip(reader, remote, branch, local)?;
+        if tip.to_string() != choice.tip || selected.insert(local, (tip, choice)).is_some() {
+            return Err(format!(
+                "Review the selection for local branch '{local}' again."
+            ));
+        }
+        if let Some(directory) = choice.worktree.as_deref() {
+            validate_linked_worktree(reader, path, local, directory, tip)?;
+            // After deletion this upstream no longer protects the commits.
+            let head = reader.git.head().map_err(|e| e.to_string())?;
+            check_merged_into(&reader.git, local, tip, head)?;
+            let status = git_command(Path::new(directory))
+                .args([
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=none",
+                ])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !status.status.success() || !status.stdout.is_empty() {
+                return Err(format!(
+                    "Cannot confirm a clean worktree for '{local}'. Kept '{remote}/{branch}'."
+                ));
+            }
+        }
     }
     let code = execute(path, push, emit)?;
     if code != 0 {
         return Ok(code);
     }
     let mut failures = Vec::new();
-    for (local, expected) in selected {
+    for (local, (expected, choice)) in selected {
         // A push can take long enough for another client to update a local branch.
         let result = corresponding_local_tip(reader, remote, branch, local).and_then(|tip| {
             if tip != expected {
                 return Err("branch tip changed".into());
+            }
+            if let Some(directory) = choice.worktree.as_deref() {
+                return delete_branch_with_worktree(
+                    reader,
+                    path,
+                    local,
+                    directory,
+                    &choice.tip,
+                    false,
+                    emit,
+                );
             }
             execute(path, branch_deletion(reader, local, None, None)?, emit)
         });
@@ -627,6 +672,15 @@ fn check_merged(git: &git2::Repository, branch: &str, tip: git2::Oid) -> Result<
         Err(e) if e.code() == git2::ErrorCode::NotFound => git.head().map_err(|e| e.to_string())?,
         Err(e) => return Err(e.to_string()),
     };
+    check_merged_into(git, branch, tip, base)
+}
+
+fn check_merged_into(
+    git: &git2::Repository,
+    branch: &str,
+    tip: git2::Oid,
+    base: git2::Reference<'_>,
+) -> Result<()> {
     let base = base.peel_to_commit().map_err(|e| e.to_string())?.id();
     if base != tip
         && !git
@@ -640,33 +694,21 @@ fn check_merged(git: &git2::Repository, branch: &str, tip: git2::Oid) -> Result<
     Ok(())
 }
 
-fn delete_branch_with_worktree(
+fn validate_linked_worktree(
     reader: &Reader,
     root: &Path,
     branch: &str,
     directory: &str,
-    tip: &str,
-    force: bool,
-    emit: &(dyn Fn(Event) + Sync),
-) -> Result<i32> {
+    expected: git2::Oid,
+) -> Result<()> {
     let full_ref = format!("refs/heads/{}", reference(branch)?);
-    let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
-    let current_tip = || {
-        reader
-            .git
-            .refname_to_id(&full_ref)
-            .map_err(|e| e.to_string())
-    };
     let changed = "Branch or worktree changed. Reopen the delete dialog.";
     let head = reader
         .git
         .find_reference("HEAD")
         .map_err(|e| e.to_string())?;
-    if current_tip()? != expected || head.symbolic_target() == Some(full_ref.as_str()) {
+    if head.symbolic_target() == Some(full_ref.as_str()) {
         return Err(changed.into());
-    }
-    if !force {
-        check_merged(&reader.git, branch, expected)?;
     }
 
     // Use a freshly registered absolute path, never a branch name or a suffix from the client.
@@ -698,11 +740,31 @@ fn delete_branch_with_worktree(
         || canonical(linked.workdir().ok_or(changed)?)? != path
         || linked.state() != git2::RepositoryState::Clean
         || linked.head().map_err(|e| e.to_string())?.name() != Some(full_ref.as_str())
-        || current_tip()? != expected
+        || reader
+            .git
+            .refname_to_id(&full_ref)
+            .map_err(|e| e.to_string())?
+            != expected
     {
         return Err(changed.into());
     }
-    drop(linked);
+    Ok(())
+}
+
+fn delete_branch_with_worktree(
+    reader: &Reader,
+    root: &Path,
+    branch: &str,
+    directory: &str,
+    tip: &str,
+    force: bool,
+    emit: &(dyn Fn(Event) + Sync),
+) -> Result<i32> {
+    let expected = git2::Oid::from_str(oid(tip)?).map_err(|e| e.to_string())?;
+    if !force {
+        check_merged(&reader.git, branch, expected)?;
+    }
+    validate_linked_worktree(reader, root, branch, directory, expected)?;
 
     // Force applies only to the branch. Git must still reject dirty and locked worktrees.
     let remove = Invocation::new([
@@ -711,16 +773,24 @@ fn delete_branch_with_worktree(
         "worktree",
         "remove",
         "--",
-        &tree.path,
+        directory,
     ]);
     let code = execute(root, remove, emit)?;
     if code != 0 {
         return Ok(code);
     }
-    if path.try_exists().map_err(|e| e.to_string())? {
+    if Path::new(directory)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
         return Err(format!("Directory still exists. Kept branch '{branch}'."));
     }
-    if current_tip()? != expected {
+    if reader
+        .git
+        .refname_to_id(&format!("refs/heads/{branch}"))
+        .map_err(|e| e.to_string())?
+        != expected
+    {
         return Err(format!(
             "Worktree removed. Branch '{branch}' changed and was kept."
         ));

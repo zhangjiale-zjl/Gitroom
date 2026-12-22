@@ -1034,7 +1034,16 @@ fn remote_deletion_checks_tracking_and_preserves_local_work_on_failure() {
                 branch: "topic".into(),
                 remote: Some("origin".into()),
                 force_tip: None,
-                local_branches: locals.iter().map(|local| (*local).to_owned()).collect(),
+                local_branches: locals
+                    .iter()
+                    .map(|local| crate::commands::LocalDeletion {
+                        name: (*local).to_owned(),
+                        tip: git(&repo, &["rev-parse", &format!("refs/heads/{local}")])
+                            .trim()
+                            .to_owned(),
+                        worktree: None,
+                    })
+                    .collect(),
             },
             &|_| {},
         )

@@ -161,6 +161,9 @@ async function run() {
   git(base,'init','--bare','-b','main',remote);
   git(primary,'remote','add','origin',remote);
   git(primary,'push','-u','origin','main','feature/probe');
+  const remotePath=path.join(base,'remote linked checkout');
+  git(primary,'worktree','add','-b','remote-clean',remotePath);
+  git(primary,'push','-u','origin','remote-clean');
   install();
   const port=await portNumber();
   const getTargets=()=>fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json()).catch(()=>[]);
@@ -229,6 +232,15 @@ async function run() {
   await until(()=>!fs.existsSync(reversePath)&&!git(primary,'branch','--list','reverse-clean'),'worktree and local branch removed');
   await click('#tab-log');
   console.log('PASS worktree removal optionally deletes its local branch from the editor');
+  await click(action('branch:remote:origin:remote-clean'));
+  await click('#branch-delete-selected');
+  await waitText('#dialog .linked-local','Local + Worktree');
+  await click('#dialog [name=localBranch]:enabled');
+  await click('#dialog button[type=submit]');
+  await until(()=>!fs.existsSync(remotePath)&&!git(primary,'branch','--list','remote-clean')&&
+    !git(remote,'branch','--list','remote-clean'),'remote and matching worktree deleted');
+  await click(action('branch:all'));
+  console.log('PASS remote deletion includes an explicitly selected linked checkout');
   fs.appendFileSync(path.join(primary,'notes.txt'),'second line\n');
   await waitText('#tab-changes .badge','1');
   await click('#tab-changes');

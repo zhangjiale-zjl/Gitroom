@@ -16,10 +16,13 @@ export function deletionDialogs({ $, icon, esc, operationDialog }) {
         ${name(label)}${tag(tree.locked?'Locked':'Worktree')}</label>`;
     }
     const parent = `<div class="deletion-row">${icon(remote?'cloud':'branch','sm')}${name(label)}${tag(remote?'Remote':'Local')}</div>`;
-    const children = locals.map(({ name: local, worktree }) => `<label class="deletion-row linked-local">
-      <input type="checkbox" name="localBranch" data-ref="${esc(ref)}" value="${esc(local)}" ${worktree?'disabled':''}
-        aria-label="Also delete local branch ${esc(local)}">
-      ${name(local)}${tag(worktree ? (worktree.current?'Current':'Checked out') : 'Local')}</label>`).join('');
+    const children = locals.map(({ name: local, worktree, blocked }) => {
+      const badge = blocked || (worktree ? 'Local + Worktree' : 'Local');
+      return `<label class="deletion-row linked-local">
+        <input type="checkbox" name="localBranch" data-ref="${esc(ref)}" value="${esc(local)}" ${blocked?'disabled':''}
+          ${worktree?'data-with-worktree':''} aria-label="Also delete local branch ${esc(local)}${worktree?' and its worktree':''}">
+        ${name(local)}${tag(badge)}</label>`;
+    }).join('');
     return parent + children;
   }
 
@@ -38,13 +41,15 @@ export function deletionDialogs({ $, icon, esc, operationDialog }) {
     toggle.parentElement.hidden = !multiple && toggle.hidden;
     function update() {
       const selected = options.filter(option => option.checked);
-      const trees = selected.filter(option => option.name === 'removeWorktree').length;
+      const linked = selected.filter(option => option.hasAttribute('data-with-worktree')).length;
+      const trees = linked + selected.filter(option => option.name === 'removeWorktree').length;
       const count = fixed + selected.length;
       toggle.textContent = selected.length === options.length ? 'Clear all' : 'Select all';
       toggle.previousElementSibling.textContent = count + (count === 1 ? ' branch' : ' branches') +
         (trees ? ' · ' + trees + (trees === 1 ? ' worktree' : ' worktrees') : '');
       submit.disabled = !count;
-      submit.textContent = trees && !multiple ? 'Delete both' : 'Delete';
+      submit.textContent = linked ? (trees === 1 ? 'Delete branches and worktree' : 'Delete branches and worktrees')
+        : trees && !multiple ? 'Delete both' : 'Delete';
     }
     toggle.onclick = () => {
       const check = options.some(option => !option.checked);

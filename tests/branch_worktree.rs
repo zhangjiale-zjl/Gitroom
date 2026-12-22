@@ -53,6 +53,115 @@ impl Fixture {
             &["rev-parse", "--verify", "refs/heads/topic/test"],
         );
     }
+
+    fn publish(&self) -> PathBuf {
+        let remote = self.main.with_file_name("origin.git");
+        git(&self.main, &["init", "--bare", remote.to_str().unwrap()]);
+        git(
+            &self.main,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(
+            &self.main,
+            &["push", "-u", "origin", "topic/test:refs/heads/review"],
+        );
+        remote
+    }
+
+    fn delete_remote(&self) -> Action {
+        serde_json::from_value(serde_json::json!({
+            "kind": "deleteBranch", "remote": "origin", "branch": "review",
+            "localBranches": [{
+                "name": "topic/test", "tip": self.tip,
+                "worktree": dunce::canonicalize(&self.linked).unwrap()
+            }]
+        }))
+        .unwrap()
+    }
+}
+
+#[test]
+fn remote_removal_checks_the_linked_checkout_and_requires_push_success() {
+    let f = Fixture::new();
+    let origin = f.publish();
+    let ws = Workspaces::default()
+        .open(f.main.to_str().unwrap())
+        .unwrap();
+    let marker = f.linked.join("untracked");
+    fs::write(&marker, "keep me").unwrap();
+    assert!(ws
+        .execute(f.delete_remote(), &|_| {})
+        .unwrap_err()
+        .contains("clean worktree"));
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "keep me");
+    fs::remove_file(marker).unwrap();
+    let path = f.linked.to_str().unwrap();
+    git(&f.main, &["worktree", "lock", path]);
+    assert!(ws.execute(f.delete_remote(), &|_| {}).is_err());
+    git(&f.main, &["worktree", "unlock", path]);
+    git(&origin, &["config", "receive.denyDeletes", "true"]);
+    assert_ne!(ws.execute(f.delete_remote(), &|_| {}).unwrap(), 0);
+    f.retained();
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/heads/review"]).trim(),
+        f.tip
+    );
+    git(&origin, &["config", "receive.denyDeletes", "false"]);
+    let before = ws.status().unwrap().version;
+    assert_eq!(ws.execute(f.delete_remote(), &|_| {}).unwrap(), 0);
+    assert!(!ws.branch_state(before).unwrap().1);
+    assert!(!f.linked.exists());
+    assert!(git(&f.main, &["branch", "--list", "topic/test"]).is_empty());
+    assert!(git(&origin, &["branch", "--list", "review"]).is_empty());
+}
+
+#[test]
+fn linked_remote_deletion_rechecks_after_push_and_does_not_remove_a_reassigned_directory() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let origin = f.publish();
+    let ws = Workspaces::default()
+        .open(f.main.to_str().unwrap())
+        .unwrap();
+    let switched = AtomicBool::new(false);
+    let error = ws
+        .execute(f.delete_remote(), &|event| {
+            if event.exit == Some(0) && !switched.swap(true, Ordering::SeqCst) {
+                git(&f.linked, &["switch", "-c", "other"]);
+            }
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("Deleted remote branch 'origin/review'"),
+        "{error}"
+    );
+    assert!(git(&origin, &["branch", "--list", "review"]).is_empty());
+    assert_eq!(
+        git(&f.linked, &["branch", "--show-current"]).trim(),
+        "other"
+    );
+    f.retained();
+}
+
+#[test]
+fn upstream_alone_cannot_protect_a_commit_when_deleting_both_refs() {
+    let mut f = Fixture::new();
+    git(&f.linked, &["commit", "--allow-empty", "-m", "Unique"]);
+    let origin = f.publish();
+    let ws = Workspaces::default()
+        .open(f.main.to_str().unwrap())
+        .unwrap();
+    assert!(ws.execute(f.delete_remote(), &|_| {}).is_err());
+    f.tip = git(&f.linked, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert!(ws
+        .execute(f.delete_remote(), &|_| {})
+        .unwrap_err()
+        .contains("not fully merged"));
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/heads/review"]).trim(),
+        f.tip
+    );
+    f.retained();
 }
 
 #[test]

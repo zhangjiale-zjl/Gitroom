@@ -1136,10 +1136,13 @@ function deletionDialogs({ $, icon, esc, operationDialog }) {
         ${name(label)}${tag(tree.locked?'Locked':'Worktree')}</label>`;
     }
     const parent = `<div class="deletion-row">${icon(remote?'cloud':'branch','sm')}${name(label)}${tag(remote?'Remote':'Local')}</div>`;
-    const children = locals.map(({ name: local, worktree }) => `<label class="deletion-row linked-local">
-      <input type="checkbox" name="localBranch" data-ref="${esc(ref)}" value="${esc(local)}" ${worktree?'disabled':''}
-        aria-label="Also delete local branch ${esc(local)}">
-      ${name(local)}${tag(worktree ? (worktree.current?'Current':'Checked out') : 'Local')}</label>`).join('');
+    const children = locals.map(({ name: local, worktree, blocked }) => {
+      const badge = blocked || (worktree ? 'Local + Worktree' : 'Local');
+      return `<label class="deletion-row linked-local">
+        <input type="checkbox" name="localBranch" data-ref="${esc(ref)}" value="${esc(local)}" ${blocked?'disabled':''}
+          ${worktree?'data-with-worktree':''} aria-label="Also delete local branch ${esc(local)}${worktree?' and its worktree':''}">
+        ${name(local)}${tag(badge)}</label>`;
+    }).join('');
     return parent + children;
   }
 
@@ -1158,13 +1161,15 @@ function deletionDialogs({ $, icon, esc, operationDialog }) {
     toggle.parentElement.hidden = !multiple && toggle.hidden;
     function update() {
       const selected = options.filter(option => option.checked);
-      const trees = selected.filter(option => option.name === 'removeWorktree').length;
+      const linked = selected.filter(option => option.hasAttribute('data-with-worktree')).length;
+      const trees = linked + selected.filter(option => option.name === 'removeWorktree').length;
       const count = fixed + selected.length;
       toggle.textContent = selected.length === options.length ? 'Clear all' : 'Select all';
       toggle.previousElementSibling.textContent = count + (count === 1 ? ' branch' : ' branches') +
         (trees ? ' · ' + trees + (trees === 1 ? ' worktree' : ' worktrees') : '');
       submit.disabled = !count;
-      submit.textContent = trees && !multiple ? 'Delete both' : 'Delete';
+      submit.textContent = linked ? (trees === 1 ? 'Delete branches and worktree' : 'Delete branches and worktrees')
+        : trees && !multiple ? 'Delete both' : 'Delete';
     }
     toggle.onclick = () => {
       const check = options.some(option => !option.checked);
@@ -4190,10 +4195,17 @@ function localBranchLookup() {
     const tracking=repo().tracking[name];
     return {name,remote:tracking?.remote,upstream:tracking?.branch};
   });
-  const worktrees=new Map(allWorktrees().map(tree=>[tree.branch,tree]));
+  const worktrees=new Map();
+  for(const tree of allWorktrees()) {
+    const other=worktrees.get(tree.branch);
+    worktrees.set(tree.branch,other?{...other,blocked:true}:tree);
+  }
   const tracked=new Map(), standalone=new Map();
-  for(const {name,remote,upstream} of branches) {
-    const entry={name,worktree:worktrees.get(name)};
+  for(const {name,remote,upstream,oid} of branches) {
+    const worktree=worktrees.get(name);
+    const blocked=!worktree?'':worktree.current?'Current':worktree.main?'Main':worktree.locked?'Locked':
+      worktree.blocked||!removableWorktree(worktree)?'In use':'';
+    const entry={name,tip:oid??branchTip('local:'+name),worktree,blocked};
     if(!remote&&!upstream) standalone.set(name,entry);
     if(!remote||!upstream) continue;
     const ref=remoteRef(remote,upstream);
@@ -4289,24 +4301,30 @@ function submitBranchDelete(form,error) {
   for(const input of selected) {
     if(seen.has(input.value)) continue;
     seen.add(input.value);
-    if(!byRef.has(input.dataset.ref)) byRef.set(input.dataset.ref,[]);
-    byRef.get(input.dataset.ref).push(input.value);
+    if(!byRef.has(input.dataset.ref)) byRef.set(input.dataset.ref,new Set());
+    byRef.get(input.dataset.ref).add(input.value);
   }
-  if(byRef.size) {
-    const targets=new Set(plan.targets.map(item=>item.ref));
-    const candidatesFor=localBranchLookup();
-    for(const [ref,names] of byRef) {
-      const allowed=new Set(candidatesFor(ref).filter(item=>!item.worktree).map(item=>item.name));
-      if(!targets.has(ref)||names.some(name=>!allowed.has(name))) {
-        error.textContent='The branch selection changed. Reopen the confirmation to review it.';return;
+  const candidatesFor=byRef.size&&localBranchLookup();
+  const force=Boolean(form.querySelector('[name=forceLocal]:checked'));
+  const batch=[];
+  for(const {ref,tip,tree,locals:reviewed} of targets) {
+    const names=byRef.get(ref);
+    const locals=[];
+    if(names) {
+      const live=new Map(candidatesFor(ref).map(item=>[item.name,item]));
+      for(const choice of reviewed) {
+        if(!names.has(choice.name)) continue;
+        const current=live.get(choice.name);
+        if(!current||choice.blocked||current.blocked||current.tip!==choice.tip||
+          current.worktree?.path!==choice.worktree?.path) break;
+        locals.push({name:choice.name,tip:choice.tip,worktree:choice.worktree?.path});
+      }
+      if(locals.length!==names.size) {
+        error.textContent='Local branch or worktree changed. Reopen the confirmation.';return;
       }
     }
+    batch.push({ref,locals,tree,tip,forceTip:force&&ref.startsWith('local:')?tip:undefined});
   }
-  const force=Boolean(form.querySelector('[name=forceLocal]:checked'));
-  const batch=targets.map(({ref,tip,tree})=>{
-    const locals=byRef.get(ref)??[];
-    return {ref,locals,tree,tip,forceTip:force&&ref.startsWith('local:')?tip:undefined};
-  });
   branchDeletion=null;
   closeDialog();
   deleteBranches(batch);
@@ -4321,17 +4339,24 @@ function deleteSampleBranch(ref,locals,forceTip,tree) {
   const remote=remoteBranch(ref);
   let message=`Deleted ${label}`;
   if(remote) {
+    const merged=ancestry(rowsFor(p()),headIndex()), kept=[];
+    if(locals.some(local=>local.worktree&&!merged.has(data.heads[local.name]))) {
+      toast('Linked branch is not fully merged.');return;
+    }
     record(`git push --delete ${gitPath(remote.source.name)} ${gitPath('refs/heads/'+remote.name)}`,`Deleted branch '${label}'`);
     delete remote.source.branches[remote.name];
     delete remote.source.advertised[remote.name];
     detachTracking(remote.source.name,remote.name);
-    const merged=ancestry(rowsFor(p()),headIndex()), kept=[];
-    for(const name of locals) {
+    for(const {name,worktree} of locals) {
       const command='git branch -d -- '+gitPath(name);
       if(!merged.has(data.heads[name])) {
         record(command,`Branch '${name}' is not fully merged.`,1);
         kept.push(name);
         continue;
+      }
+      if(worktree) {
+        data.worktrees=data.worktrees.filter(item=>item.path!==worktree);
+        record('git worktree remove -- '+gitPath(worktree),'Removed '+worktree);
       }
       delete data.heads[name];
       delete data.tracking[name];
@@ -4339,7 +4364,7 @@ function deleteSampleBranch(ref,locals,forceTip,tree) {
       record(command,`Deleted branch '${name}'`);
     }
     if(kept.length) message+=`. Kept local: ${kept.join(', ')}`;
-    else if(locals.length) message+=` and local: ${locals.join(', ')}`;
+    else if(locals.length) message+=` and local: ${locals.map(local=>local.name).join(', ')}`;
   } else {
     const command='git branch '+(forceTip?'-D':'-d')+' -- '+gitPath(label);
     if(allWorktrees().some(item=>item.branch===label&&item.path!==tree?.path)) {

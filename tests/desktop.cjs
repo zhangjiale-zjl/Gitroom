@@ -1194,12 +1194,12 @@ async function run() {
       assert.ok(heads(repo).includes('topic/keep') && !heads(remote).includes('topic/keep'));
       await openDelete('topic/remove');
       assert.deepEqual(await choices(), [
-        ['kept-alias', false, false], ['linked-alias', false, false], ['spare-alias', false, true], ['topic/remove', false, false],
+        ['kept-alias', false, false], ['linked-alias', false, false], ['spare-alias', false, false], ['topic/remove', false, false],
       ]);
       await noDetails();
       await click(selectAll);
       assert.deepEqual(await choices(), [
-        ['kept-alias', true, false], ['linked-alias', true, false], ['spare-alias', false, true], ['topic/remove', true, false],
+        ['kept-alias', true, false], ['linked-alias', true, false], ['spare-alias', true, false], ['topic/remove', true, false],
       ]);
       await waitText(selectAll,'Clear all');
       await click(selectAll);
@@ -1361,6 +1361,33 @@ async function run() {
       await click('#tab-log');
       await waitText('#log-rows','Desktop fixture');
       console.log('PASS worktree right-click removal deletes the opted-in local branch and preserves its remote');
+
+      const pair=['review-linked','review-plain'];
+      const linkedDir=path.join(base,'review & 目录');
+      git(repo,'worktree','add','-b',pair[0],linkedDir);
+      git(repo,'branch','--no-track',pair[1]);
+      git(repo,'push','-u','origin',...pair);
+      await waitText('#tree-items', 'review-plain');
+      await click(remoteRow(pair[0]));
+      await click(remoteRow(pair[1]),1,2);
+      await branchMenu(pair[1]);
+      await click(menuAction('branch-delete-selected'));
+      await waitText('#dialog[open] .deletion-list','Local + Worktree');
+      await noDetails();
+      assert.deepEqual(await choices(),pair.map(name=>[name,false,false]));
+      await click('#dialog input[data-with-worktree]');
+      assert.deepEqual(await choices(),[[pair[0],true,false],[pair[1],false,false]]);
+      await click(selectAll);
+      assert.deepEqual(await choices(),pair.map(name=>[name,true,false]));
+      await waitText('#dialog .deletion-tools','4 branches · 1 worktree');
+      await waitText('#dialog button[type=submit]','Delete branches and worktree');
+      await click('#dialog button[type=submit]');
+      await until(()=>!fs.existsSync(linkedDir)&&pair.every(name=>!heads(repo).includes(name)&&!heads(remote).includes(name)),
+        'remote batch removes the selected tracked branches and linked checkout');
+      await until(()=>evaluate('!document.querySelector('+JSON.stringify('#tree-items '+remoteRow(pair[1]))+')'),'remote row disappears');
+      assert.ok(heads(repo).includes('main')&&heads(remote).includes('main'));
+      await click(action('branch:all'));
+      console.log('PASS remote multiselect includes a linked local checkout alongside a regular local branch');
     }
 
     async function phaseTwo() {

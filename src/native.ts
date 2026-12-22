@@ -48,7 +48,7 @@ export type Action =
   | { kind: 'trackBranch'; branch: string; remote: string }
   | { kind: 'newBranch'; branch: string; start?: string }
   | { kind: 'renameBranch'; old: string; branch: string }
-  | { kind: 'deleteBranch'; branch: string; remote?: string; localBranches?: string[]; forceTip?: string }
+  | { kind: 'deleteBranch'; branch: string; remote?: string; localBranches?: { name: string; tip: string; worktree?: string }[]; forceTip?: string }
   | { kind: 'deleteBranchWithWorktree'; branch: string; path: string; tip: string; force: boolean }
   | { kind: 'branchBatch'; actions: Action[] }
   | { kind: 'fetch'; remote?: string; prune: boolean }
